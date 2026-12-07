@@ -186,8 +186,7 @@ public final class AppController implements AutoCloseable {
             this::attachFile,
             this::newChat,
             this::cancelGeneration,
-            this::microphone,
-            this::clearContext);
+            this::microphone);
     // The input belongs to ChatPage itself, never to the shared application footer.
     // attachComposer wraps it together with the development-mode plan approval panel.
     chat.attachComposer(composer, footer);
@@ -1420,33 +1419,33 @@ public final class AppController implements AutoCloseable {
                     }));
   }
 
-  public void clearContext() {
-    if (pipeline == null) {
-      state.status.set("Системный пайплайн недоступен");
-      return;
-    }
-    if (state.busy.get() || state.recording.get()) return;
-    try {
-      int saved = pipeline.flushAndClearConversationContext();
-      conversationVersion++;
-      pendingMemoryRequest = null;
-      state.status.set(saved > 0
-          ? "Context cleared · сохранено в память: " + saved + " сообщений"
-          : "Context cleared · контекст был пуст");
-    } catch (RuntimeException e) {
-      state.status.set("Не удалось очистить контекст: " + GenerationPipeline.message(e));
-      System.out.println("[Context] clear failed: " + e);
-    }
-  }
-
   public void newChat() {
-    if (pipeline != null) pipeline.resetConversation();
+    if (state.busy.get() || state.recording.get()) return;
+    int saved = 0;
+    if (pipeline != null) {
+      try {
+        saved = pipeline.flushAndClearConversationContext();
+        pipeline.resetConversation();
+      } catch (RuntimeException e) {
+        state.status.set("Не удалось начать новый чат: " + GenerationPipeline.message(e));
+        System.out.println("[Context] new chat failed: " + e);
+        return;
+      }
+    }
     clearVoiceBuffer();
     state.recording.set(false);
     conversationVersion++;
+    pendingMemoryRequest = null;
+    pendingMemorySuppressed = false;
+    streamingMessageIndex = -1;
+    thinkMessageIndex = -1;
+    streamingAnswer.setLength(0);
+    responseShown = false;
     state.messages.clear();
     state.busy.set(false);
-    state.status.set("Новый чат");
+    state.status.set(saved > 0
+        ? "Новый чат · сохранено в память: " + saved + " сообщений"
+        : "Новый чат");
     navigate("Чат");
   }
 

@@ -80,7 +80,7 @@ public final class UiStyles {
   public static void retryButton(Button node) { node.setStyle("-fx-background-color:#3a171d;-fx-text-fill:#fff0f0;-fx-border-color:#9a4551;-fx-border-radius:10;-fx-background-radius:10;-fx-padding:10 22;"); }
 
   public static void thinkingBubble(Region node) { node.setStyle("-fx-border-color:rgba(130,130,150,0.35);-fx-border-radius:10;-fx-background-radius:10;"); }
-  public static void userBubble(Region node) { node.setStyle("-fx-background-color:rgba(74,57,132,0.72);-fx-background-radius:16;-fx-border-color:rgba(139,112,235,0.45);-fx-border-radius:16;"); }
+  public static void userBubble(Region node) { node.setStyle("-fx-background-color:rgba(83,66,155,0.94);-fx-background-radius:12;-fx-border-color:rgba(155,135,240,0.45);-fx-border-radius:12;-ns-chat-text:#ffffff;"); }
   public static void heading(Label node, boolean thinking) { node.setStyle("-fx-text-fill:-ns-chat-text;-fx-font-size:15px;-fx-font-weight:bold;-fx-padding:3 0 1 0;"+(thinking?"-fx-opacity:0.78;-fx-font-style:italic;":"")); }
   public static void chatText(TextArea node, boolean thinking) { node.setStyle("-fx-background-color:transparent;-fx-background-insets:0;-fx-padding:0;-fx-border-color:transparent;-fx-control-inner-background:transparent;-fx-text-fill:-ns-chat-text;-fx-prompt-text-fill:-ns-chat-text;-fx-highlight-fill:#6650a4;-fx-highlight-text-fill:#ffffff;"+(thinking?"-fx-opacity:0.78;-fx-font-style:italic;":"")); }
   public static void chatInline(Text node, boolean thinking, boolean bold) {

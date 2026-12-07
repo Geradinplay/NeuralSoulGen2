@@ -12,7 +12,7 @@ public final class Composer extends VBox {
   public final TextField input = new TextField();
 
   public Composer(AppState state, Consumer<String> send, Runnable attach, Runnable newChat) {
-    this(state, send, attach, newChat, () -> {}, () -> {}, () -> {});
+    this(state, send, attach, newChat, () -> {}, () -> {});
   }
 
   public Composer(
@@ -21,8 +21,7 @@ public final class Composer extends VBox {
       Runnable attach,
       Runnable newChat,
       Runnable stop,
-      Runnable microphone,
-      Runnable clearContext) {
+      Runnable microphone) {
     super(9);
     setMinWidth(0);
     setMinHeight(Region.USE_PREF_SIZE);
@@ -32,6 +31,8 @@ public final class Composer extends VBox {
     setPadding(new Insets(10, 12, 5, 12));
     Button fresh = Ui.link("Новый чат", newChat);
     fresh.setGraphic(Icons.of("chat"));
+    fresh.setTooltip(new Tooltip("Сохранить текущий контекст в память и начать новый чат"));
+    fresh.disableProperty().bind(state.busy.or(state.recording));
     Button clip = Ui.button("", "attach", attach);
     clip.setTooltip(new Tooltip("Прикрепить файл"));
     ToggleButton voice = Ui.toggle(state.voice);
@@ -78,11 +79,6 @@ public final class Composer extends VBox {
           });
       modeRow.getChildren().add(b);
     }
-    Button clearContextButton = Ui.button("Clear context", "tasks", clearContext);
-    clearContextButton.setId("clear-context");
-    clearContextButton.setTooltip(new Tooltip("Сохранить текущий conversation context в память и очистить контекст LLM"));
-    clearContextButton.disableProperty().bind(state.busy.or(state.recording));
-    modeRow.getChildren().add(clearContextButton);
     modeRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
     getChildren().add(modeRow);
     input.setId("message-input");

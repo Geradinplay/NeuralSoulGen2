@@ -51,7 +51,14 @@ public final class ChatPage extends BorderPane {
     animations.selectedProperty().bindBidirectional(state.showChatAnimations);
     expressions.selectedProperty().bindBidirectional(state.showChatExpressions);
     display.getItems().addAll(animations, expressions);
-    header.getChildren().add(Ui.row(Ui.spacer(), display));
+    display.getStyleClass().add("chat-display-menu");
+    display.setMinHeight(34);
+    display.setPopupSide(Side.BOTTOM);
+    Label title = (Label) header.getChildren().remove(0);
+    HBox titleRow = Ui.row(title, Ui.spacer(), display);
+    titleRow.setAlignment(Pos.CENTER_LEFT);
+    header.getChildren().add(0, titleRow);
+    header.setSpacing(10);
     setTop(header);
     conversation.setPadding(new Insets(12, 24, 8, 24));
     scroll = Ui.scroll(conversation);
@@ -73,8 +80,7 @@ public final class ChatPage extends BorderPane {
             String author = m.author() == null || m.author().isBlank() ? "Generating" : m.author();
             if ("Nina".equals(author)) author = state.displayName();
             boolean userMessage = "Вы".equals(m.author());
-            // GPT-like layout: user messages are compact bubbles aligned to the right.
-            // Nina/agent messages keep the original full-width card layout.
+            // User messages mirror the assistant layout on the right.
             boolean nina = "Nina".equals(m.author());
             VBox bubble = Ui.card(userMessage || nina ? "" : (thinking ? "Think" : author));
             if (nina) {
@@ -93,11 +99,20 @@ public final class ChatPage extends BorderPane {
               bubble.setMinWidth(0);
               bubble.setPrefWidth(preferred);
               bubble.setMaxWidth(720);
-              bubble.setPadding(new Insets(8, 12, 8, 12));
+              bubble.setPadding(new Insets(10, 14, 10, 14));
               UiStyles.userBubble(bubble);
 
-              HBox row = new HBox(bubble);
-              row.setAlignment(Pos.CENTER_RIGHT);
+              VBox message = new VBox(5, Ui.label("Вы", "card-title"), bubble);
+              message.setAlignment(Pos.TOP_RIGHT);
+              message.setMinWidth(0);
+              message.setPrefWidth(preferred);
+              message.setMaxWidth(720);
+              if (!m.text().isBlank()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")), "muted"));
+              StackPane avatar = new StackPane(Ui.label("В", "card-title"));
+              avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
+              avatar.getStyleClass().add("chat-user-avatar");
+              HBox row = new HBox(10, message, avatar);
+              row.setAlignment(Pos.TOP_RIGHT);
               row.setFillHeight(false);
               conversation.getChildren().add(row);
             } else if (nina) {
@@ -163,10 +178,14 @@ public final class ChatPage extends BorderPane {
 
   private static double userBubbleWidth(String value) {
     String text = value == null ? "" : value;
-    int longest = 0;
-    for (String line : text.split("\\R", -1)) longest = Math.max(longest, line.length());
-    // Compact for short prompts, capped so long prompts wrap like modern chat UIs.
-    return Math.max(150, Math.min(720, 34 + longest * 7.2));
+    double longest = 0;
+    for (String line : text.split("\\R", -1)) {
+      Text measure = new Text(line);
+      measure.setFont(javafx.scene.text.Font.font(13));
+      longest = Math.max(longest, measure.getLayoutBounds().getWidth());
+    }
+    // Account for the message padding and TextArea skin, without a large fixed minimum.
+    return Math.max(84, Math.min(720, Math.ceil(longest) + 46));
   }
 
   /** Scrolls the conversation to the newest message immediately after send. */
@@ -639,7 +658,7 @@ public final class ChatPage extends BorderPane {
     area.setEditable(false);
     area.setWrapText(true);
     area.setFocusTraversable(true);
-    area.getStyleClass().add("body");
+    area.getStyleClass().addAll("body", "chat-text");
     area.setMaxWidth(Double.MAX_VALUE);
     VBox.setVgrow(area, Priority.NEVER);
     UiStyles.chatText(area, thinking);

@@ -160,6 +160,21 @@ public final class Appearance {
       .ns-wallpaper .page-title, .ns-wallpaper .status, .ns-wallpaper .muted {
         -fx-effect:dropshadow(gaussian,rgba(0,0,0,0.45),4,0.3,0,1);
       }
+      .chat-display-menu {
+        -fx-background-color:-ns-button-bg; -fx-background-insets:0;
+        -fx-background-radius:9; -fx-border-radius:9;
+        -fx-border-color:-ns-button-border; -fx-padding:3 7 3 7;
+        -fx-cursor:hand;
+      }
+      .chat-display-menu > .label { -fx-text-fill:-ns-button-text; -fx-font-size:13px; }
+      .chat-display-menu > .arrow-button > .arrow { -fx-background-color:-ns-button-text; }
+      .chat-display-menu:hover, .chat-display-menu:showing { -fx-border-color:-ns-tab-border-active; }
+      .chat-user-avatar { -fx-background-color:#51418a; -fx-background-radius:10; }
+      .chat-user-avatar .label { -fx-text-fill:#ffffff; }
+      .ns-light .chat-user-avatar { -fx-background-color:#6b59b4; }
+      .chat-text .content, .chat-text .scroll-pane, .chat-text .scroll-pane .viewport,
+      .ns-light .chat-text .content, .ns-light .chat-text .scroll-pane,
+      .ns-light .chat-text .scroll-pane .viewport { -fx-background-color:transparent; }
       .context-menu {
         -fx-background-color:#252d3b; -fx-background-insets:0;
         -fx-background-radius:9; -fx-border-color:#414b5d;
