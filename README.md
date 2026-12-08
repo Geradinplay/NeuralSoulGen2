@@ -1,88 +1,156 @@
-# NeuralSoul — JavaFX GUI
+# NeuralSoul
 
-Самостоятельная реализация предоставленного концепта: главная панель с Ниной и отдельное окно настроек. Maven, Java 17, JavaFX 17. Без Gradle, Docker и сторонних UI-библиотек.
+A local JavaFX assistant built with Java 17, llama.cpp, Qdrant, whisper.cpp, and ZONOS3-Mini. All models and native runtimes are stored inside the project directory. Docker and a separate Python installation are not required at runtime.
 
-## Запуск в IntelliJ IDEA
+## Running the application
 
-1. Распакуйте архив целиком.
-2. Откройте `pom.xml` как Maven-проект.
-3. Выберите JDK 17 или 21 в Project SDK и в Maven Runner.
-4. Дождитесь загрузки Maven-зависимостей.
-5. В окне Maven запустите **Plugins → javafx → javafx:run**.
+1. Install JDK 17 and Maven.
+2. Open `pom.xml` as a Maven project.
+3. Run `com.neuralsoul.Launcher` from the IDE, or execute:
 
-Или в терминале в папке с `pom.xml`:
-
-```sh
+```powershell
 mvn clean javafx:run
 ```
 
-В Windows можно запустить `run.bat`, если Maven установлен и доступен в PATH. При запуске из IDE используйте `com.neuralsoul.Launcher`, а не класс Application. Не требуется отдельно скачивать JavaFX SDK: Maven выберет библиотеки для текущей ОС.
+All paths below are relative to the project root. The current installation uses `D:\NEGen2`, but the complete project can be moved to another drive.
 
-## Что реализовано
+## Model directory
 
-- Главная: портрет из исходного концепта, меню, система, модели, быстрые действия, чаты, задачи, файлы, память.
-- Чат: ввод, выбор модели и режима, асинхронный демонстрационный ответ, новый разговор.
-- Настройки ресурсов: CPU / GPU 0 / GPU 1, переключатели, управление моделями, RAM / VRAM / потоки, таблица размещения.
-- Настройки ресурсов сохраняются через Java Preferences после кнопки «Сохранить» и при закрытии приложения.
-- Добавление файлов и каталогов через системные диалоги; файлы добавляются в список, их содержимое не передаётся в модель.
-- Создание задач, добавление заметок в память. Эти списки и история чата живут в текущей сессии.
-- Все пункты меню открываются. Для неподключённых модулей отображается их статус.
-- Ctrl+N — новый чат, Ctrl+, — настройки, Enter — отправка.
-- Прокрутка при уменьшении окна; размер обоих окон автоматически ограничивается рабочей областью текущего монитора (с учётом панели задач и логических координат JavaFX при масштабировании Windows). Минимум — 640×440, а на ещё меньшем рабочем столе он дополнительно уменьшается.
+Models are stored under `model/`. Main LLM subdirectory names are arbitrary; grouping GGUF files by model family is recommended. NeuralSoul scans these directories and stores the selected paths in the user configuration.
 
-## Границы этой сборки
-
-Это GUI, не полный AI-runtime. Показатели CPU/GPU, список моделей и задачи на главной — демонстрационные данные из концепта, а не сканирование оборудования. Карточки активных моделей — образец оформления и не означают, что модели запущены. Переключатели изменяют конфигурацию интерфейса и не выделяют реальную память GPU.
-
-Настоящие LLM / STT / TTS, запуск агентов, поиск, захват экрана и управление компьютером не подключены. Общие разделы настроек содержат только доступные в GUI опции или описание неподключённого модуля. Перечень разрешённых устройств и выбранное размещение — независимые параметры; backend должен проверять доступность устройства и валидировать конфигурацию до запуска модели.
-
-Изображение `concept.png` — предоставленный пользователем референс. `AvatarPane` отображает только область портрета через JavaFX viewport; интерфейс вокруг — настоящие JavaFX-контролы, не картинка. Для лучшей чёткости можно заменить портрет отдельным изображением высокого разрешения.
-
-## Структура
+Actual example from `D:\NEGen2\model`:
 
 ```text
-src/main/java/com/neuralsoul/
-  Launcher.java                  Точка входа IDE/Maven
-  NeuralSoulApp.java              Жизненный цикл приложения
-  AppController.java              Навигация и действия
-  model/                         Состояние и модели данных
-  service/AssistantBackend.java   Контракт подключения LLM
-  service/DemoBackend.java        Асинхронный демо-ответ
-  service/SettingsStore.java      Сохранение конфигурации
-  ui/components/                 Иконки, меню, портрет, поле ввода
-    WindowSizing.java            Размер/позиция окон с учётом монитора
-    ResponsiveColumns.java       Перестроение колонок в узком окне
-  ui/pages/                      Отдельные страницы и окно настроек
-src/main/resources/com/neuralsoul/
-  theme.css                      Все стили
-  concept.png                    Исходное изображение
-src/test/java/com/neuralsoul/
-  GuiSmokeTest.java               Запуск, навигация, чат, сохранение
+D:\NEGen2\model\
+├── main\                              # Main LLMs and LoRA adapters
+│   ├── gemma\
+│   │   └── google_gemma-4-26B-A4B-it-Q4_K_M.gguf
+│   ├── glm\
+│   │   └── GLM-4.7-Flash-Q5_K_S.gguf
+│   ├── llama\
+│   │   ├── Meta-Llama-3.1-8B-Instruct-Q6_K.gguf
+│   │   └── lora\                     # LoRA adapters for a compatible base model
+│   │       ├── roleplay.gguf
+│   │       ├── roleplay-v3.gguf
+│   │       ├── ru.gguf
+│   │       └── ts.gguf
+│   └── qwen\
+│       └── qwen2.5-coder-14b-instruct-q4_k_m.gguf
+├── memory\                            # Long-term memory embedding model
+│   └── bgeQ4\
+│       └── bge-m3-Q4_K_S.gguf
+├── web_search\                       # Dedicated Web Search agent LLM
+│   └── venus\
+│       └── DR-Venus-4B-RL.Q4_K_M.gguf
+├── stt\                              # Speech-to-text models
+│   └── whisper\
+│       └── ggml-large-v3-turbo.bin
+└── tts\                              # Text-to-speech models
+    └── zonos3\
+        ├── backbone-ptq.gguf          # Required ZONOS3-Mini backbone
+        ├── zac-keep2.gguf             # Required audio decoder
+        ├── spk-encoder.gguf           # Required for WAV to speaker embedding
+        ├── steer.gguf                 # Emotion and voice steering directions
+        └── voices\
+            └── russian-voice-averaged.embedding.npy
 ```
 
-## Подключение к NeuralSoul
+### Where to place a new model
 
-Реализуйте `AssistantBackend.send(message, model, mode)` и передайте свой объект вместо `new DemoBackend()` в `NeuralSoulApp`. Метод возвращает `CompletionStage<String>`; сетевые запросы выполняйте асинхронно. Контроллер переносит результат на JavaFX Application Thread. Ошибки показываются в чате. Результат предыдущего разговора не попадает в новый после Ctrl+N.
+| Purpose | Directory | Format |
+|---|---|---|
+| Main LLM | `model/main/<family>/` | `.gguf` |
+| Main LLM LoRA | Next to its model, normally `model/main/<family>/lora/` | `.gguf` |
+| Memory embeddings | `model/memory/<name>/` | `.gguf` |
+| Web Search LLM | `model/web_search/<name>/` | `.gguf` |
+| Whisper STT | `model/stt/whisper/` | `.bin` |
+| ZONOS3-Mini | `model/tts/zonos3/` | `.gguf` |
+| ZONOS3 voices | `model/tts/zonos3/voices/` | `.embedding.npy` |
 
-Свой монитор ресурсов подключайте к отображению `DashboardPage`, реальные списки моделей и устройств — к `AppState`. Не считайте флаг `enabled` подтверждением запущенного сервиса. Настройки GUI используют отдельный Preferences-узел `com/neuralsoul/desktop-concept` и не меняют конфигурацию существующего проекта NeuralSoul.
+After copying a model, select it in the NeuralSoul settings. Do not rename ZONOS3 companion files: the application expects `zac-keep2.gguf`, `spk-encoder.gguf`, and `steer.gguf` next to the backbone.
 
-## Проверка
+ZONOS3 model files are available from the official model repository:
 
-```sh
+- [Zyphra/ZONOS3-Mini on Hugging Face](https://huggingface.co/Zyphra/ZONOS3-Mini)
+- [Native GGUF setup](https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/ggml/README.md)
+
+## Native runtime directory
+
+Extract each runtime **in full** into its designated directory. Do not copy only the executable: native runtimes normally require the matching DLL files from the same build.
+
+```text
+D:\NEGen2\runtime\
+├── llama\
+│   ├── llama.exe                     # NeuralSoul starts it with the serve subcommand
+│   ├── llama.dll
+│   ├── ggml.dll
+│   ├── ggml-base.dll
+│   ├── ggml-cuda.dll
+│   ├── cublas64_12.dll
+│   ├── cublasLt64_12.dll
+│   ├── cudart64_12.dll
+│   └── ...other DLL files from the same archive
+├── whisper\
+│   ├── whisper-cli.exe
+│   ├── whisper.dll
+│   ├── ggml*.dll
+│   ├── CUDA DLL files (for the CUDA build)
+│   └── ...other files from the archive
+├── zonos3\
+│   ├── zonos3-server.exe
+│   ├── spk-encoder-cli.exe
+│   ├── cublas64_12.dll
+│   ├── cublasLt64_12.dll
+│   ├── cudart64_12.dll
+│   ├── vulkan-1.dll
+│   └── ...Visual C++ runtime DLL files
+└── data\
+    ├── qdrant.exe
+    └── qdrant_storage\               # Created and modified automatically
+```
+
+### Runtime versions and repositories
+
+| Component | Version in `D:\NEGen2\runtime` | Repository / download |
+|---|---|---|
+| llama.cpp | `0.8.0-dev`, build `12005`, commit `e0f142d5d` | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), [exact commit](https://github.com/ggml-org/llama.cpp/commit/e0f142d5d) |
+| whisper.cpp | `1.9.5` | [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp), [release v1.9.5](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.5) |
+| Qdrant | `1.17.1` | [qdrant/qdrant](https://github.com/qdrant/qdrant), [release v1.17.1](https://github.com/qdrant/qdrant/releases/tag/v1.17.1) |
+| ZONOS3-Mini native ggml | Upstream snapshot; the Windows executable does not embed a version number | [Zyphra/ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini), [native ggml runtime](https://github.com/Zyphra/ZONOS3-Mini/tree/main/servers/ggml) |
+
+### Installing a runtime
+
+1. Stop NeuralSoul and its related processes.
+2. Download the required Windows x64 build from the official repository or Releases page.
+3. Remove or rename only the old directory for that runtime. Do not modify the other runtime directories.
+4. Extract the **entire archive contents** into the appropriate location:
+   - llama.cpp → `runtime/llama/`;
+   - whisper.cpp → `runtime/whisper/`;
+   - ZONOS3 native server → `runtime/zonos3/`;
+   - `qdrant.exe` → `runtime/data/`.
+5. Do not place model files under `runtime`; models always belong under `model/`.
+6. Start NeuralSoul and verify the paths on the corresponding settings page.
+
+The `runtime/data/qdrant_storage/` directory contains the persistent long-term memory database. Do not delete or replace it when updating `qdrant.exe`. Create a backup before performing manual operations on this directory.
+
+## ZONOS3-Mini
+
+NeuralSoul uses the local `/v2/generate` endpoint, Russian language conditioning, and speaker embeddings. The original WAV file is required only when creating a voice:
+
+```text
+WAV → runtime/zonos3/spk-encoder-cli.exe
+    → model/tts/zonos3/voices/<voice>.embedding.npy
+```
+
+The WAV file is not required for subsequent speech synthesis. An `.embedding.npy` file cannot be decoded back into the original recording.
+
+Chunk and streaming modes are available. In streaming mode, completed phrases are synthesized while the LLM is still generating. VTS tags and tool calls inside square brackets are excluded from TTS. Audio is played through a persistent PCM16 mono 44.1 kHz output channel.
+
+## Build verification
+
+```powershell
 mvn test
 mvn package
 ```
 
-Тест запускает JavaFX без дисплея через тестовый Monocle, открывает страницы, отправляет сообщение через форму, проверяет ответ backend и сохранение настроек. Скриншоты создаются в `target/screenshots`. Monocle и JavaFX Swing имеют только test scope и не участвуют в обычном запуске приложения.
-
-`mvn package` создаёт обычный JAR, не standalone EXE и не fat JAR. Для запуска используйте Maven/IDE; JDK и зависимости необходимы.
-
-## Исправление адаптивности
-
-- Окна открываются целиком внутри рабочей области экрана с отступом 12 логических пикселей. Размер рассчитывается по Stage (включая системный заголовок), а не только по Scene.
-- Настройки открываются на мониторе родительского окна. При повторном открытии недоступная позиция корректируется; изменение списка мониторов пересчитывает границы.
-- Главная панель перестраивается в одну колонку на узком окне. Меню сокращается до иконок с подсказками и прокручивается по высоте.
-- Режимы чата и выбор модели переносятся на следующую строку. Поле ввода остаётся в нижней части окна.
-- В узком окне настроек боковая навигация заменяется выпадающим списком; таблица размещения моделей переносит контролы по строкам. Кнопка сохранения остаётся доступной внизу.
-- Тесты проверяют границы для рабочих областей 1366×728, 1024×728, 800×560, логических размеров при 150%/200% DPI, второго монитора с отрицательными координатами и отключённого монитора. GUI проверен при 640×480, настройки — при 800×560; ввод, отправка и сохранение внутри видимой области.
-- Проверка выполнена на JavaFX в Linux/Monocle; нативное оформление и DPI Windows требуют проверки на целевой машине.
+`mvn package` creates a regular JAR rather than a standalone executable or fat JAR. Running the application requires a JDK, Maven dependencies, the selected model files, and the corresponding native runtime files.
