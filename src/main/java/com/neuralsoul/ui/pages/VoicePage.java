@@ -163,7 +163,7 @@ public final class VoicePage extends VBox {
     wav.disableProperty().bind(state.busy.or(state.recording));
 
     TtsConfig tts = configs.tts();
-    Label ttsInfo = wrap("Запасной TTS (используется, если CosyVoice выключен) — Модель: "
+    Label ttsInfo = wrap("Запасной TTS (используется, если ZONOS3 выключен) — Модель: "
         + display(tts.model()) + "   ·   Voice: " + display(tts.voice())
         + "   ·   Protocol: " + tts.protocol()
         + "   ·   Endpoint: " + tts.endpoint().baseUrl() + tts.endpoint().path());

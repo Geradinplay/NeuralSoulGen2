@@ -598,12 +598,12 @@ public final class AppController implements AutoCloseable {
                   // TTS is a real runtime in the startup plan, not a lazy pipeline side effect.
                   // Create it before plan execution and attach it to the global lifecycle.
                   if (!services.isInitialized()) services.initialize(store.configs());
-                  runtimeLifecycle.attach(RuntimeKey.COSYVOICE_TTS, services.tts());
+                  runtimeLifecycle.attach(RuntimeKey.ZONOS3_TTS, services.tts());
                   java.nio.file.Path ttsModelPath = java.nio.file.Path.of(System.getProperty("user.dir"))
                       .resolve(ttsSettings.cosy().modelPath()).normalize();
-                  startupPlan.add(new ModelLaunch<>(RuntimeKey.COSYVOICE_TTS,
+                  startupPlan.add(new ModelLaunch<>(RuntimeKey.ZONOS3_TTS,
                       com.neuralsoul.service.api.TtsService.class,
-                      "CosyVoice · " + ttsModelPath.getFileName(), ttsModelPath,
+                      "ZONOS3 · " + ttsModelPath.getFileName(), ttsModelPath,
                       ttsSettings, true, (selectedRuntime, ignored) -> selectedRuntime.start()));
                 }
 
@@ -620,7 +620,7 @@ public final class AppController implements AutoCloseable {
                     Platform.runLater(() -> startupDialog.modelReady(launch, index, total));
                   }
                   @Override public void failed(ModelLaunch<?, ?> launch, int index, int total, Throwable error) {
-                    if (launch.runtimeKey() == RuntimeKey.COSYVOICE_TTS)
+                    if (launch.runtimeKey() == RuntimeKey.ZONOS3_TTS)
                       ttsStartupError = GenerationPipeline.message(error);
                     Platform.runLater(() -> startupDialog.modelFailed(launch, index, total, error));
                   }
@@ -680,10 +680,10 @@ public final class AppController implements AutoCloseable {
                 if (ttsSettings.common().enabled() && services != null && services.isInitialized()
                     && services.tts().isRunning()) {
                   try {
-                    services.player().preparePcmOutput(24000, 1);
-                    System.out.println("[CosyVoice/Audio] persistent output ready (24000 Hz mono)");
+                    services.player().preparePcmOutput(44100, 1);
+                    System.out.println("[ZONOS3/Audio] persistent output ready (44100 Hz mono)");
                   } catch (Exception audioError) {
-                    System.err.println("[CosyVoice/Audio] pre-open failed; will retry on playback: " + audioError);
+                    System.err.println("[ZONOS3/Audio] pre-open failed; will retry on playback: " + audioError);
                   }
                 }
                 checkStartupCancelled(startupCancelled);
@@ -717,9 +717,9 @@ public final class AppController implements AutoCloseable {
                       && services.tts() instanceof com.neuralsoul.service.tts.RoutingTtsService routing) {
                     long cosyPid = routing.cosyOwnedPid();
                     if (cosyPid > 0) audit.add(new com.neuralsoul.hardware.GpuMemoryAudit.Target(
-                        "CosyVoice", cosyPid));
+                        "ZONOS3", cosyPid));
                     else if (routing.isCosyEnabled()) System.out.println(
-                        "[GPU/ACTUAL] CosyVoice has no owned PID (external server or startup failure); "
+                        "[GPU/ACTUAL] ZONOS3 has no owned PID (external server or startup failure); "
                         + "cannot safely attribute another process's memory");
                   }
                   com.neuralsoul.hardware.GpuMemoryAudit.printAfterStartup(audit);

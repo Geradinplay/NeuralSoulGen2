@@ -10,5 +10,5 @@ public enum RuntimeKey {
   WEB_REASONING,
   WEB_SEARCH,
   GENERAL_AGENTS,
-  COSYVOICE_TTS
+  ZONOS3_TTS
 }

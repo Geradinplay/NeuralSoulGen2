@@ -17,16 +17,18 @@ import java.util.Properties;
  * can own their own settings without changing the common streaming contract.
  */
 public final class SpeechGenerationSettingsStore {
-  public static final String COSYVOICE = "cosyvoice";
-  /** Legacy engine id read from old configs; mapped to COSYVOICE on load. */
+  /** Kept under the old Java constant name temporarily to avoid a broad UI/settings API break. */
+  public static final String COSYVOICE = "zonos3";
+  public static final String LEGACY_COSYVOICE = "cosyvoice";
+  /** Legacy engine ids read from old configs; mapped to ZONOS3 on load. */
   public static final String LEGACY_FISH_S2 = "fish-s2";
   public static final String HTTP = "http";
   public static final String CHUNKS = "chunks";
   public static final String INCREMENTAL = "incremental";
   // Default path is relative to the NeuralSoul working directory; never hard-code drive letters.
   // {backend} resolves at runtime to a portable pack folder: cpu, cuda-12.4, cuda-13.5 or vulkan.
-  public static final String DEFAULT_COSY_EXECUTABLE = "runtime/cosyvoice/{backend}/cosyvoice-server.exe";
-  public static final String DEFAULT_MODEL = "model/tts/cosyvoice/cosyvoice-0.5b-q4_k_m.gguf";
+  public static final String DEFAULT_COSY_EXECUTABLE = "runtime/zonos3/zonos3-server.exe";
+  public static final String DEFAULT_MODEL = "model/tts/zonos3/backbone-ptq.gguf";
   public static final String DEFAULT_VOICE = "default";
   public static final String SERVED_MODEL_NAME = "cosyvoice";
 
@@ -35,7 +37,7 @@ public final class SpeechGenerationSettingsStore {
       int minChunkCharacters, int maxChunkCharacters, int flushDelayMs, int queueLimit,
       int playbackStartBufferMs) {
     public static Common defaults() {
-      return new Common(false, COSYVOICE, HTTP, CHUNKS, 24, 180, 220, 8, 400);
+      return new Common(false, COSYVOICE, HTTP, CHUNKS, 25, 180, 220, 8, 400);
     }
   }
 
@@ -43,14 +45,17 @@ public final class SpeechGenerationSettingsStore {
       String executablePath, String modelPath, String voice, String voicePromptPath,
       String referenceWavPath, String referenceText,
       String backend, String cudaPack, int deviceIndex, int cpuThreads, String host, int httpPort,
-      double temperature, double topP, int topK, double speed, int chunkTokens) {
+      double temperature, double topP, int topK, double speed, int chunkTokens,
+      double minP, int repetitionWindow, double repetitionPenalty, int silencePrefillFrames,
+      long seed, String emotion, double emotionDose, boolean volumeLeveling) {
     public static Cosy defaults() {
       return new Cosy(
           DEFAULT_COSY_EXECUTABLE,
           DEFAULT_MODEL,
-          DEFAULT_VOICE, "", "", "",
+          DEFAULT_VOICE, "model/tts/zonos3/voices/russian-voice-averaged.embedding.npy", "", "",
           "AUTO", "auto", 0, 8, "127.0.0.1", 5020,
-          0.8, 0.8, 50, 1.0, 0);
+          0.75, 0.69, 80, 18.0, 600,
+          0.0, 96, 2.4, 5, 31L, "happy", 0.3, true);
     }
   }
 
@@ -72,9 +77,11 @@ public final class SpeechGenerationSettingsStore {
       try (InputStream in = Files.newInputStream(path)) { props.load(in); }
     }
     Common d = Common.defaults();
+    String configuredEngine = str(props, "common.engine", d.engineId());
+    boolean legacyEngine = LEGACY_COSYVOICE.equals(configuredEngine) || LEGACY_FISH_S2.equals(configuredEngine);
     Common common = new Common(
         bool(props, "common.enabled", d.enabled()),
-        migrateEngine(str(props, "common.engine", d.engineId())),
+        migrateEngine(configuredEngine),
         HTTP,
         str(props, "common.text-input", d.textInputMode()),
         integer(props, "common.min-chunk-chars", d.minChunkCharacters()),
@@ -83,13 +90,20 @@ public final class SpeechGenerationSettingsStore {
         integer(props, "common.queue-limit", d.queueLimit()),
         integer(props, "common.playback-start-buffer-ms", d.playbackStartBufferMs()));
     Cosy c = Cosy.defaults();
+    String executable = str(props, "engine.cosy.executable", c.executablePath());
+    String model = str(props, "engine.cosy.model", c.modelPath());
+    String voicePrompt = str(props, "engine.cosy.voice-prompt", c.voicePromptPath());
+    boolean legacyCosyPaths = isCosyPath(executable) || isCosyPath(model) || isCosyPath(voicePrompt);
+    if (isCosyPath(executable)) executable = c.executablePath();
+    if (isCosyPath(model)) model = c.modelPath();
+    if (isCosyPath(voicePrompt)) voicePrompt = c.voicePromptPath();
     Cosy cosy = new Cosy(
-        str(props, "engine.cosy.executable", c.executablePath()),
-        str(props, "engine.cosy.model", c.modelPath()),
-        str(props, "engine.cosy.voice", c.voice()),
-        str(props, "engine.cosy.voice-prompt", c.voicePromptPath()),
-        str(props, "engine.cosy.reference-wav", c.referenceWavPath()),
-        str(props, "engine.cosy.reference-text", c.referenceText()),
+        executable,
+        model,
+        legacyCosyPaths ? "russian-voice-averaged" : str(props, "engine.cosy.voice", c.voice()),
+        voicePrompt,
+        legacyCosyPaths ? "" : str(props, "engine.cosy.reference-wav", c.referenceWavPath()),
+        legacyCosyPaths ? "" : str(props, "engine.cosy.reference-text", c.referenceText()),
         str(props, "engine.cosy.backend", c.backend()),
         str(props, "engine.cosy.cuda-pack", c.cudaPack()),
         integer(props, "engine.cosy.device-index", c.deviceIndex()),
@@ -100,13 +114,31 @@ public final class SpeechGenerationSettingsStore {
         decimal(props, "engine.cosy.top-p", c.topP()),
         integer(props, "engine.cosy.top-k", c.topK()),
         decimal(props, "engine.cosy.speed", c.speed()),
-        integer(props, "engine.cosy.chunk-tokens", c.chunkTokens()));
-    return new Settings(common, cosy);
+        integer(props, "engine.cosy.chunk-tokens", c.chunkTokens()),
+        decimal(props, "engine.zonos.min-p", c.minP()),
+        integer(props, "engine.zonos.repetition-window", c.repetitionWindow()),
+        decimal(props, "engine.zonos.repetition-penalty", c.repetitionPenalty()),
+        integer(props, "engine.zonos.silence-prefill-frames", c.silencePrefillFrames()),
+        longInteger(props, "engine.zonos.seed", c.seed()),
+        str(props, "engine.zonos.emotion", c.emotion()),
+        decimal(props, "engine.zonos.emotion-dose", c.emotionDose()),
+        bool(props, "engine.zonos.volume-leveling", c.volumeLeveling()));
+    Settings settings = new Settings(common, cosy);
+    // Existing installations retain absolute choices in this properties file. Persist the
+    // one-time CosyVoice -> ZONOS3 path migration so the old model cannot reappear in the UI.
+    if (legacyCosyPaths || legacyEngine) save(settings);
+    return settings;
   }
 
-  /** Fish Speech was removed; a saved fish engine id now means CosyVoice. */
+  private static boolean isCosyPath(String value) {
+    return value != null && value.replace('\\', '/').toLowerCase(java.util.Locale.ROOT)
+        .contains("/cosyvoice/");
+  }
+
+  /** Removed engines are migrated to the current native ZONOS3 backend. */
   private static String migrateEngine(String configured) {
-    if (configured == null || configured.isBlank() || LEGACY_FISH_S2.equals(configured))
+    if (configured == null || configured.isBlank() || LEGACY_FISH_S2.equals(configured)
+        || LEGACY_COSYVOICE.equals(configured))
       return COSYVOICE;
     return configured;
   }
@@ -142,6 +174,14 @@ public final class SpeechGenerationSettingsStore {
     put(p, "engine.cosy.top-k", cosy.topK());
     put(p, "engine.cosy.speed", cosy.speed());
     put(p, "engine.cosy.chunk-tokens", cosy.chunkTokens());
+    put(p, "engine.zonos.min-p", cosy.minP());
+    put(p, "engine.zonos.repetition-window", cosy.repetitionWindow());
+    put(p, "engine.zonos.repetition-penalty", cosy.repetitionPenalty());
+    put(p, "engine.zonos.silence-prefill-frames", cosy.silencePrefillFrames());
+    put(p, "engine.zonos.seed", cosy.seed());
+    put(p, "engine.zonos.emotion", cosy.emotion());
+    put(p, "engine.zonos.emotion-dose", cosy.emotionDose());
+    put(p, "engine.zonos.volume-leveling", cosy.volumeLeveling());
 
     Files.createDirectories(path.getParent());
     Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
@@ -166,15 +206,17 @@ public final class SpeechGenerationSettingsStore {
     if (!HTTP.equals(c.transport())) throw new IllegalArgumentException("Неизвестный транспорт");
     if (!CHUNKS.equals(c.textInputMode()) && !INCREMENTAL.equals(c.textInputMode()))
       throw new IllegalArgumentException("Неизвестный режим входного текста");
-    if (c.minChunkCharacters() < 1 || c.maxChunkCharacters() < c.minChunkCharacters() || c.maxChunkCharacters() > 10000)
-      throw new IllegalArgumentException("Размер чанка: минимум >= 1, максимум >= минимума (не более 10000)");
+    if (c.minChunkCharacters() < 1 || c.minChunkCharacters() > 10000
+        || (c.maxChunkCharacters() != 0
+            && (c.maxChunkCharacters() < c.minChunkCharacters() || c.maxChunkCharacters() > 10000)))
+      throw new IllegalArgumentException("Размер чанка: минимум 1–10000; максимум 0 (без ограничения) или >= минимума");
     inRange("Задержка отправки чанка", c.flushDelayMs(), 0, 30000);
     inRange("Очередь чанков", c.queueLimit(), 1, 256);
     inRange("Буфер воспроизведения", c.playbackStartBufferMs(), 0, 30000);
     if (!java.util.Set.of("AUTO", "CPU", "CUDA", "VULKAN").contains(f.backend()))
-      throw new IllegalArgumentException("Неизвестное устройство CosyVoice");
+      throw new IllegalArgumentException("Неизвестное устройство ZONOS3");
     if (!java.util.Set.of("auto", "cuda-13.5", "cuda-12.4").contains(f.cudaPack()))
-      throw new IllegalArgumentException("Неизвестная сборка CUDA для CosyVoice");
+      throw new IllegalArgumentException("Неизвестный вариант CUDA для ZONOS3");
     inRange("GPU index", f.deviceIndex(), 0, 32);
     inRange("CPU threads", f.cpuThreads(), 1, 256);
     inRange("HTTP port", f.httpPort(), 1, 65535);
@@ -184,9 +226,20 @@ public final class SpeechGenerationSettingsStore {
     if (!Double.isFinite(f.topP()) || f.topP() <= 0 || f.topP() > 1)
       throw new IllegalArgumentException("Top-p: 0–1 (не включая 0)");
     inRange("Top-k", f.topK(), 0, 1000);
-    if (!Double.isFinite(f.speed()) || f.speed() <= 0 || f.speed() > 4)
-      throw new IllegalArgumentException("Speed: 0–4 (не включая 0)");
-    inRange("Chunk tokens", f.chunkTokens(), 0, 8192);
+    if (!Double.isFinite(f.speed()) || f.speed() < 6 || f.speed() > 30)
+      throw new IllegalArgumentException("Speaking rate: 6–30");
+    inRange("Max tokens", f.chunkTokens(), 1, 8192);
+    if (!Double.isFinite(f.minP()) || f.minP() < 0 || f.minP() > 1)
+      throw new IllegalArgumentException("Min-p: 0–1");
+    inRange("Repetition window", f.repetitionWindow(), 0, 8192);
+    if (!Double.isFinite(f.repetitionPenalty()) || f.repetitionPenalty() < 1 || f.repetitionPenalty() > 10)
+      throw new IllegalArgumentException("Repetition penalty: 1–10");
+    inRange("Silence prefill", f.silencePrefillFrames(), 0, 30);
+    if (f.seed() < 0 || f.seed() > 4294967295L) throw new IllegalArgumentException("Seed: 0–4294967295");
+    if (!f.emotion().isBlank() && !f.emotion().matches("[a-zA-Z0-9_.-]+"))
+      throw new IllegalArgumentException("Некорректное имя эмоции");
+    if (!Double.isFinite(f.emotionDose()) || f.emotionDose() < 0 || f.emotionDose() > 16)
+      throw new IllegalArgumentException("Сила эмоции: 0–16");
     requireRelative("EXE", f.executablePath());
     requireRelative("GGUF", f.modelPath());
     if (f.voice().isBlank()) throw new IllegalArgumentException("Имя голоса не указано");
@@ -216,6 +269,10 @@ public final class SpeechGenerationSettingsStore {
   }
   private static double decimal(Properties p, String key, double fallback) {
     try { return Double.parseDouble(p.getProperty(key, "").strip()); }
+    catch (NumberFormatException e) { return fallback; }
+  }
+  private static long longInteger(Properties p, String key, long fallback) {
+    try { return Long.parseLong(p.getProperty(key, "").strip()); }
     catch (NumberFormatException e) { return fallback; }
   }
   private static void put(Properties p, String key, Object value) { p.setProperty(key, String.valueOf(value)); }

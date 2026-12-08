@@ -59,35 +59,89 @@ public final class StreamingSpeechQueue implements AutoCloseable {
     }
     drainSentences(false);
   }
+  /** Queues an already completed final answer without dropping phrases when the queue is bounded. */
+  public synchronized void acceptCompleteText(String text) throws InterruptedException {
+    if (completed || cancelled.get() || text == null || text.isBlank()) return;
+    pending.append(text);
+    receivedFragments++;
+    receivedCharacters += text.length();
+    TtsTrace.log(traceId, "QUEUE_COMPLETE_TEXT", "chars=" + text.length());
+    drainSentences(true, true);
+  }
   private void drainSentences(boolean force) {
-    int max = config.maxChunkCharacters();
+    try {
+      drainSentences(force, false);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      cancel();
+    }
+  }
+  private void drainSentences(boolean force, boolean waitForCapacity) throws InterruptedException {
+    int configuredMax = config.maxChunkCharacters();
+    int max = configuredMax == 0 ? Integer.MAX_VALUE : configuredMax;
     int min = config.minChunkCharacters();
-    while (pending.length() >= min) {
+    while (pending.length() >= min || (force && !pending.isEmpty())) {
       int split = -1;
-      for (int i = min - 1; i < Math.min(max, pending.length()); i++) {
+      // Do not submit a phrase before the configured minimum. A short sentence is
+      // joined to the following one; only the final remainder may be shorter.
+      int sentenceStart = Math.max(0, min - 1);
+      for (int i = sentenceStart; i < Math.min(max, pending.length()); i++) {
         char c = pending.charAt(i);
-        if (".!?\n…。！？".indexOf(c) >= 0 && (i+1 == pending.length() || Character.isWhitespace(pending.charAt(i+1)))) {
-          split = i + 1; break;
+        if (isSentencePunctuation(c)) {
+          int end = i + 1;
+          // Keep ellipses and combined punctuation ("...", "?!", "!..") in one phrase.
+          while (end < pending.length() && isSentencePunctuation(pending.charAt(end))) end++;
+          while (end < pending.length() && isClosingQuote(pending.charAt(end))) end++;
+          if (end == pending.length() || Character.isWhitespace(pending.charAt(end))) {
+            split = end;
+            break;
+          }
+          i = end - 1;
         }
       }
-      if (split < 0 && pending.length() >= max) {
+      if (split < 0 && configuredMax > 0 && pending.length() >= max) {
         for (int i = max - 1; i >= min - 1; i--) {
           if (Character.isWhitespace(pending.charAt(i)) || ",;:，；：".indexOf(pending.charAt(i)) >= 0) { split = i + 1; break; }
         }
         if (split < 0) split = max;
       }
       if (split < 0) break;
-      offer(pending.substring(0, split));
+      offer(pending.substring(0, split), waitForCapacity);
       pending.delete(0, split);
     }
     if (force && !pending.isEmpty()) {
-      offer(pending.toString());
+      offer(pending.toString(), waitForCapacity);
       pending.setLength(0);
     }
   }
+  private static boolean isSentencePunctuation(char c) {
+    return ".!?\n…。！？".indexOf(c) >= 0;
+  }
+  private static boolean isClosingQuote(char c) {
+    return "\"'»”’)]}".indexOf(c) >= 0;
+  }
   private void offer(String raw) {
+    try {
+      offer(raw, false);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      cancel();
+    }
+  }
+  private void offer(String raw, boolean waitForCapacity) throws InterruptedException {
     String text = raw.strip();
     if (text.isBlank() || cancelled.get()) return;
+    if (waitForCapacity) {
+      while (!cancelled.get() && !chunks.offer(text, 100, TimeUnit.MILLISECONDS)) {
+        if (error != null) throw new IllegalStateException("Очередь TTS остановлена", error);
+      }
+      if (cancelled.get()) return;
+      submitted++;
+      TtsTrace.log(traceId, "PHRASE_ENQUEUED", "phrase=" + submitted
+          + " chars=" + text.length() + " queueDepth=" + chunks.size()
+          + " elapsedMs=" + elapsedMs());
+      return;
+    }
     // Never block LLM decoding: if TTS falls too far behind, report and stop speech for this turn.
     if (!chunks.offer(text)) {
       overflow = true;
@@ -172,7 +226,7 @@ public final class StreamingSpeechQueue implements AutoCloseable {
         error = e;
         TtsTrace.log(traceId, "QUEUE_WORKER_FAILED", e.getClass().getSimpleName()
             + ": " + e.getMessage() + " processed=" + processed);
-        System.err.println("[CosyVoice/TTS] synthesis/playback failed: " + e);
+        System.err.println("[ZONOS3/TTS] synthesis/playback failed: " + e);
         player.cancelSpeech();
       }
     }

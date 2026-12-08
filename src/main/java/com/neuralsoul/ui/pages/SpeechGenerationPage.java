@@ -50,7 +50,7 @@ import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 
 /**
- * CosyVoice streaming TTS configuration. Runtime integration lives in ServiceLocator;
+ * ZONOS3 streaming TTS configuration. Runtime integration lives in ServiceLocator;
  * keep this JavaFX page free of audio codec and networking logic.
  */
 public final class SpeechGenerationPage extends VBox {
@@ -66,21 +66,20 @@ public final class SpeechGenerationPage extends VBox {
 
   private final SpeechGenerationSettingsStore store;
   private final AppState state;
-  /** When enabled, pipeline routes TTS through the persistent CosyVoice service. */
+  /** When enabled, pipeline routes TTS through the persistent ZONOS3 service. */
   private final BooleanProperty ttsEnabled = new SimpleBooleanProperty(false);
   private final ComboBox<String> deviceChoice = new ComboBox<>();
   private final ComboBox<String> discoveredModels = new ComboBox<>();
   private final ComboBox<String> discoveredVoicePrompts = new ComboBox<>();
   private final FlowPane voicePromptTiles = new FlowPane(10, 10);
-  private final Label modelTitle = Ui.label("CosyVoice", "model-name");
+  private final Label modelTitle = Ui.label("ZONOS3-Mini", "model-name");
   private final Label modelLocation = wrap("");
   private final Label deviceHint = wrap("");
   // Keep a device ID, not a hard-coded GPU model or vendor-specific ordinal.
   private String manualDeviceId = "";
   // Runtime preference remains independent of automatic device placement or CPU fallback.
   private String runtimePreference = "CUDA-13";
-  private final ToggleButton cuda13Runtime = new ToggleButton("CUDA 13.5");
-  private final ToggleButton cuda12Runtime = new ToggleButton("CUDA 12.4");
+  private final ToggleButton cuda13Runtime = new ToggleButton("CUDA");
   private final ToggleButton vulkanRuntime = new ToggleButton("Vulkan");
   private final Label runtimeHint = wrap("");
   private boolean synchronizingDevices;
@@ -111,11 +110,15 @@ public final class SpeechGenerationPage extends VBox {
   private final TextField refWav = field(), refText = field();
   private final TextField cpuThreads = field(), host = field(), httpPort = field();
   private final TextField temperature = field(), topP = field(), topK = field(), speed = field(), chunkTokens = field();
+  private final TextField minP = field(), repetitionWindow = field(), repetitionPenalty = field();
+  private final TextField silencePrefill = field(), seed = field(), emotionDose = field();
+  private final ComboBox<String> emotion = new ComboBox<>();
+  private final CheckBox volumeLeveling = new CheckBox("Выравнивать громкость речи");
   private final Label textHint = wrap("");
   private final Label feedback = wrap("");
   private final Label promptFeedback = wrap("");
   private final java.util.concurrent.atomic.AtomicBoolean encodeInProgress = new java.util.concurrent.atomic.AtomicBoolean();
-  private final Button encodeButton = Ui.button("Создать prompt speech GGUF", "voice", this::encodePromptSpeech);
+  private final Button encodeButton = Ui.button("Создать speaker embedding", "voice", this::encodePromptSpeech);
   private final TextArea testText = new TextArea("Привет! Я NeuralSoul. Проверяем потоковую генерацию речи.");
   private final java.util.concurrent.atomic.AtomicBoolean testInProgress = new java.util.concurrent.atomic.AtomicBoolean();
   private final Path workingDirectory = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
@@ -132,45 +135,60 @@ public final class SpeechGenerationPage extends VBox {
     textMode.setMaxWidth(Double.MAX_VALUE);
     textMode.valueProperty().addListener((obs, before, value) -> updateTextHint());
 
-    VBox input = Ui.card("Входящий текст · LLM → TTS",
-        grid("Режим подачи текста", textMode,
-            "Минимум символов в чанке", minChunk,
-            "Максимум символов в чанке", maxChunk,
+    VBox speechMode = Ui.card("Режим озвучивания",
+        grid("Подача текста в ZONOS3", textMode),
+        textHint);
+
+    VBox input = Ui.card("Разбиение текста · LLM → TTS",
+        grid("Минимум символов до отправки", minChunk,
+            "Максимум символов (0 = без лимита)", maxChunk,
             "Ожидание следующего фрагмента, мс", flushDelay,
             "Лимит очереди чанков", queueLimit),
-        textHint,
-        wrap("LLM выдаёт токены → Java собирает фразы → очередь → /v1/audio/speech. "
-            + "Один HTTP-запрос содержит завершённый чанк текста, а аудио возвращается потоком; "
+        wrap("Текст режется по завершённым предложениям. Многоточие и сочетания знаков вроде ?! "
+            + "остаются целиком. Если предложение превышает максимум, разрез выполняется по границе слова; "
+            + "при максимуме 0 принудительный разрез отключён. "
+            + "Один HTTP-запрос содержит завершённый чанк текста; "
             + "при отмене ответа поток закрывается, но сервер остаётся запущенным."));
 
-    CheckBox pcm = new CheckBox("Выводить аудио потоком · WAV (PCM S16LE)");
+    CheckBox pcm = new CheckBox("WAV PCM16 · mono · 44,1 кГц");
     pcm.setSelected(true);
     pcm.setDisable(true); // streaming output is a design requirement, not a toggle
     VBox output = Ui.card("Исходящее аудио · TTS → плеер",
         pcm,
         grid("Буфер перед воспроизведением, мс", startBuffer),
-        wrap("CosyVoice стримит WAV: 44-байтовый заголовок в первом чанке, дальше — сырой PCM16. "
-            + "Частота дискретизации читается из заголовка (CosyVoice3 ≈ 24 кГц); "
-            + "плеер сам регулирует буфер, если генерация идёт медленнее воспроизведения."));
+        wrap("Сейчас каждая фраза буферизуется целиком; сервер остаётся загруженным между запросами."));
 
     VBox cosyRuntime = buildCosyModelCard();
     VBox voicePrompts = buildVoicePromptCard();
 
-    VBox modelAdvanced = Ui.card("CosyVoice · параметры модели и рантайма",
-        grid("EXE рантайма", withFilePicker(executable, "cosyvoice-server.exe", "*.exe"),
-            "CPU threads", cpuThreads,
+    emotion.getItems().setAll("", "happy", "angry", "sad", "serene", "scared", "confused",
+        "adoring", "content", "cute", "disappointed", "disgusted", "distressed", "ecstatic",
+        "embarrassed", "fearful", "guilty", "interested", "pained", "proud", "realizing",
+        "relieved", "surprised");
+    emotion.setMaxWidth(Double.MAX_VALUE);
+
+    VBox modelAdvanced = Ui.card("ZONOS3 · параметры генерации",
+        grid("EXE рантайма", withFilePicker(executable, "zonos3-server.exe", "*.exe"),
             "Temperature", temperature,
             "Top-p", topP,
-            "Top-k (0 = выкл)", topK,
-            "Speed", speed,
-            "Chunk tokens (0 = авто)", chunkTokens),
-        wrap("{backend} в пути рантайма заменяется на cpu, vulkan, cuda-12.4 или cuda-13.5. "
-            + "Пути хранятся относительно каталога проекта."));
+            "Top-k", topK,
+            "Min-p", minP,
+            "Repetition window", repetitionWindow,
+            "Repetition penalty", repetitionPenalty,
+            "Speaking rate", speed,
+            "Max tokens", chunkTokens,
+            "Silence prefill frames", silencePrefill,
+            "Seed", seed,
+            "Эмоция (пусто = выкл)", emotion,
+            "Сила эмоции", emotionDose),
+        volumeLeveling,
+        wrap("Стандартный профиль повторяет проверенные настройки: happy 0.3, silence prefill 5, "
+            + "seed 31 и выравнивание громкости."));
 
-    VBox cosyServer = Ui.card("CosyVoice · сервер",
+    VBox cosyServer = Ui.card("ZONOS3 · сервер",
         grid("Адрес", host,
             "HTTP порт", httpPort),
-        wrap("OpenAI-совместимый API: POST /v1/audio/speech. Порт по умолчанию 5020 — "
+        wrap("Нативный API: POST /v2/generate. Порт по умолчанию 5020 — "
             + "не 8080, чтобы не конфликтовать с Main LLM."));
 
     testText.setWrapText(true);
@@ -179,8 +197,8 @@ public final class SpeechGenerationPage extends VBox {
     Button test = Ui.button("Запустить тест TTS", "voice", () -> testGeneration());
     VBox testing = Ui.card("Проверка потоковой генерации",
         wrap("Тест использует текущие настройки. Все переключатели сохраняются автоматически."),
-        testText, test, wrap("Тест запускает и держит сервер cosyvoice-server.exe в памяти. "
-            + "Логи процесса: logs/tts-cosyvoice.log"));
+        testText, test, wrap("Тест запускает и держит zonos3-server.exe в памяти. "
+            + "Логи процесса: logs/tts-zonos3.log"));
 
     Button save = Ui.button("Сохранить настройки TTS", "tasks", this::save);
     Button restore = Ui.button("Вернуть стандартные значения в полях", "refresh", () -> {
@@ -192,13 +210,13 @@ public final class SpeechGenerationPage extends VBox {
     buttons.setMinWidth(0);
 
     Node tabs = voiceTabs(
-        new VoiceTab("Основные настройки", page(cosyRuntime, cosyServer, testing, buttons, feedback)),
+        new VoiceTab("Основные настройки", page(cosyRuntime, speechMode, cosyServer, testing, buttons, feedback)),
         new VoiceTab("Продвинутые настройки", page(modelAdvanced, input, output)),
-        new VoiceTab("Настройки голосового промта", page(voicePrompts)));
+        new VoiceTab("Голосовые embeddings", page(voicePrompts)));
     VBox.setVgrow(tabs, Priority.ALWAYS);
     getChildren().addAll(
-        Ui.label("Генерация речи · CosyVoice", "section-title"),
-        wrap("CosyVoice (cosyvoice.cpp) · общий потоковый тракт LLM → очередь фраз → плеер"),
+        Ui.label("Генерация речи · ZONOS3-Mini", "section-title"),
+        wrap("ZONOS3-Mini · русский локальный TTS · LLM → очередь фраз → плеер"),
         tabs);
     // The Models page owns this switch. The model selector reacts immediately when it changes.
     state.automatic.addListener(new WeakChangeListener<>(automaticListener));
@@ -209,13 +227,13 @@ public final class SpeechGenerationPage extends VBox {
   }
 
   /**
-   * CosyVoice model card follows the same layout as the Memory/Web Search model cards.
+   * ZONOS3 model card follows the same layout as the Memory/Web Search model cards.
    * No inference runtime is launched here: device selection is a saved preference only.
    */
   private VBox buildCosyModelCard() {
     ToggleButton useModel = Ui.toggle(ttsEnabled);
     useModel.setTooltip(new Tooltip(
-        "Включает CosyVoice вместо старого TTS при следующем подключении/запросе. "
+        "Включает ZONOS3 вместо старого TTS при следующем подключении/запросе. "
             + "Модель остаётся загруженной до отключения службы или системы."));
 
     modelTitle.setWrapText(true);
@@ -248,7 +266,7 @@ public final class SpeechGenerationPage extends VBox {
       autoSave();
     });
 
-    deviceHint.setText("Ручной режим: выбери разрешённое устройство для CosyVoice.");
+    deviceHint.setText("Ручной режим: выбери разрешённое устройство для ZONOS3.");
 
     HBox top = new HBox(10, title, Ui.label("Использовать", "tiny"), useModel, deviceChoice);
     top.setMinWidth(0);
@@ -257,7 +275,7 @@ public final class SpeechGenerationPage extends VBox {
     model.textProperty().addListener((obs, oldValue, newValue) -> updateModelTitle());
     discoveredModels.setMinWidth(0);
     discoveredModels.setMaxWidth(Double.MAX_VALUE);
-    discoveredModels.setPromptText("Модель GGUF из model/tts/cosyvoice");
+    discoveredModels.setPromptText("Backbone GGUF из model/tts/zonos3");
     discoveredModels.valueProperty().addListener((obs, before, selected) -> {
       if (selected != null && !selected.isBlank() && !selected.equals(value(model))) {
         model.setText(selected);
@@ -268,7 +286,7 @@ public final class SpeechGenerationPage extends VBox {
     HBox.setHgrow(discoveredModels, Priority.ALWAYS);
     availableRow.setMinWidth(0);
 
-    VBox card = Ui.card("CosyVoice · модель и устройство",
+    VBox card = Ui.card("ZONOS3 · модель и устройство",
         top, modelLocation, deviceHint,
         grid("Найденные GGUF", availableRow,
             "Файл модели", withFilePicker(model, "Модель GGUF", "*.gguf")),
@@ -283,11 +301,11 @@ public final class SpeechGenerationPage extends VBox {
   private VBox buildVoicePromptCard() {
     discoveredVoicePrompts.setMinWidth(0);
     discoveredVoicePrompts.setMaxWidth(Double.MAX_VALUE);
-    discoveredVoicePrompts.setPromptText("Готовые голоса из model/tts/cosyvoice/prompts");
+    discoveredVoicePrompts.setPromptText("Speaker embeddings из model/tts/zonos3/voices");
     discoveredVoicePrompts.valueProperty().addListener((obs, before, selected) -> {
       if (loadingControls || selected == null || selected.isBlank()) return;
       if (!selected.equals(value(voicePrompt))) voicePrompt.setText(selected);
-      String file = Path.of(selected).getFileName().toString().replaceFirst("(?i)\\.gguf$", "");
+      String file = Path.of(selected).getFileName().toString().replaceFirst("(?i)\\.embedding\\.npy$", "");
       if (!file.isBlank()) voice.setText(file);
     });
     Button refreshPrompts = Ui.button("Обновить", "refresh", this::refreshDiscoveredVoicePrompts);
@@ -295,15 +313,14 @@ public final class SpeechGenerationPage extends VBox {
     HBox.setHgrow(discoveredVoicePrompts, Priority.ALWAYS);
     promptsRow.setMinWidth(0);
 
-    VBox card = Ui.card("Голосовые промты CosyVoice",
-        grid("Готовые голоса GGUF", promptsRow,
+    VBox card = Ui.card("Голоса ZONOS3",
+        grid("Готовые embeddings", promptsRow,
             "Имя голоса", voice,
-            "Prompt speech GGUF", withFilePicker(voicePrompt, "Prompt speech GGUF", "*.gguf"),
-            "Референс WAV", withReferenceWavPicker(),
-            "Текст референса", refText),
+            "Speaker embedding", withFilePicker(voicePrompt, "Speaker embedding NPY", "*.npy"),
+            "Референс WAV", withReferenceWavPicker()),
         encodeButton, promptFeedback,
-        wrap("Каждый новый голос сохраняется отдельным пакетом: GGUF, reference.wav и prompt.txt. "
-            + "Нужен WAV 5–10 секунд чистой речи и его дословная расшифровка."),
+        wrap("Создаётся только .embedding.npy в model/tts/zonos3/voices. "
+            + "Текст референса не нужен; рекомендуется 20–40 секунд чистой речи."),
         voicePromptTiles);
     card.setMinWidth(0);
     card.setMaxWidth(Double.MAX_VALUE);
@@ -314,7 +331,7 @@ public final class SpeechGenerationPage extends VBox {
     String path = value(model);
     modelLocation.setText(path.isBlank() ? "Файл модели не выбран" : path);
     if (path.isBlank()) {
-      modelTitle.setText("CosyVoice · модель не выбрана");
+      modelTitle.setText("ZONOS3 · модель не выбрана");
     } else {
       String file = path.replace('\\', '/');
       file = file.substring(file.lastIndexOf('/') + 1);
@@ -324,18 +341,18 @@ public final class SpeechGenerationPage extends VBox {
   }
 
   private void refreshDiscoveredModels() {
-    Path root = workingDirectory.resolve("model/tts/cosyvoice");
+    Path root = workingDirectory.resolve("model/tts/zonos3");
     List<String> found = new ArrayList<>();
     if (Files.isDirectory(root)) {
       try (var paths = Files.walk(root)) {
         paths.filter(Files::isRegularFile)
             .filter(f -> !Files.isSymbolicLink(f))
-            .filter(f -> !f.startsWith(root.resolve("prompts")))
+            .filter(f -> !f.startsWith(root.resolve("voices")))
             .filter(f -> f.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".gguf"))
             .sorted(Comparator.naturalOrder())
             .forEach(f -> found.add(workingDirectory.relativize(f).toString().replace('\\', '/')));
       } catch (Exception ex) {
-        feedback.setText("Не удалось прочитать model/tts/cosyvoice: " + ex.getMessage());
+        feedback.setText("Не удалось прочитать model/tts/zonos3: " + ex.getMessage());
       }
     }
     String selected = value(model);
@@ -349,16 +366,16 @@ public final class SpeechGenerationPage extends VBox {
     updateModelTitle();
   }
 
-  /** Refresh all generated/imported prompt_speech GGUF files. */
+  /** Refresh imported ZONOS3 speaker embeddings. */
   private void refreshDiscoveredVoicePrompts() {
-    Path root = workingDirectory.resolve("model/tts/cosyvoice/prompts");
+    Path root = workingDirectory.resolve("model/tts/zonos3/voices");
     List<String> found = new ArrayList<>();
     List<VoicePromptPackage> packages = new ArrayList<>();
     if (Files.isDirectory(root)) {
       try (var paths = Files.walk(root)) {
         paths.filter(Files::isRegularFile)
             .filter(f -> !Files.isSymbolicLink(f))
-            .filter(f -> f.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".gguf"))
+            .filter(f -> f.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".npy"))
             .sorted(Comparator.naturalOrder())
             .forEach(f -> {
               String relative = workingDirectory.relativize(f).toString().replace('\\', '/');
@@ -369,7 +386,7 @@ public final class SpeechGenerationPage extends VBox {
               String text = "";
               try { if (Files.isRegularFile(textFile)) text = Files.readString(textFile).strip(); }
               catch (Exception ignored) { /* card remains usable without transcript preview */ }
-              String name = f.getFileName().toString().replaceFirst("(?i)\\.gguf$", "");
+              String name = f.getFileName().toString().replaceFirst("(?i)\\.embedding\\.npy$", "");
               packages.add(new VoicePromptPackage(relative, name,
                   Files.isRegularFile(wav) ? wav : null, text));
             });
@@ -397,7 +414,7 @@ public final class SpeechGenerationPage extends VBox {
     voicePromptTiles.setMaxWidth(Double.MAX_VALUE);
     for (VoicePromptPackage item : packages) {
       Label transcript = wrap(item.text().isBlank()
-          ? (item.wav() == null ? "Старый GGUF · WAV и текст отсутствуют" : "Текст отсутствует")
+          ? "Speaker embedding ZONOS3"
           : item.text());
       transcript.setMaxWidth(260);
       Button select = Ui.button(item.gguf().equals(selected) ? "Выбран" : "Выбрать", "tasks", () -> {
@@ -476,7 +493,7 @@ public final class SpeechGenerationPage extends VBox {
         deviceChoice.getItems().setAll("AUTO");
         deviceChoice.setValue("AUTO");
         deviceHint.setText("Автоматическое размещение включено во вкладке Модели. "
-            + "CosyVoice выберет одну из разрешённых GPU: самая большая видеопамять. "
+            + "ZONOS3 выберет одну из разрешённых GPU: самая большая видеопамять. "
             + "Без разрешённой GPU — CPU.");
       } else {
         deviceChoice.getItems().setAll(enabledIds);
@@ -502,19 +519,16 @@ public final class SpeechGenerationPage extends VBox {
         || name.contains("quadro") || name.contains("tesla") || name.contains("rtx");
   }
 
-  /** CUDA 13.5 / CUDA 12.4 / Vulkan switch belongs to this model card, not a separate TTS-wide card. */
+  /** ZONOS3 unified runtime selects CUDA or Vulkan; CPU is selected through the device list. */
   private VBox buildRuntimeControls() {
     ToggleGroup group = new ToggleGroup();
     cuda13Runtime.setToggleGroup(group);
-    cuda12Runtime.setToggleGroup(group);
     vulkanRuntime.setToggleGroup(group);
     cuda13Runtime.setMinWidth(125);
-    cuda12Runtime.setMinWidth(125);
     vulkanRuntime.setMinWidth(125);
     cuda13Runtime.setOnAction(event -> chooseRuntime("CUDA-13"));
-    cuda12Runtime.setOnAction(event -> chooseRuntime("CUDA-12"));
     vulkanRuntime.setOnAction(event -> chooseRuntime("VULKAN"));
-    HBox choices = new HBox(8, Ui.label("GPU backend:", "muted"), cuda13Runtime, cuda12Runtime, vulkanRuntime);
+    HBox choices = new HBox(8, Ui.label("GPU backend:", "muted"), cuda13Runtime, vulkanRuntime);
     choices.setAlignment(Pos.CENTER_LEFT);
     choices.setMinWidth(0);
     chooseRuntime("CUDA-13");
@@ -525,15 +539,12 @@ public final class SpeechGenerationPage extends VBox {
 
   private void chooseRuntime(String choice) {
     runtimePreference = switch (choice) {
-      case "CUDA-12" -> "CUDA-12";
       case "VULKAN" -> "VULKAN";
       default -> "CUDA-13";
     };
     cuda13Runtime.setSelected("CUDA-13".equals(runtimePreference));
-    cuda12Runtime.setSelected("CUDA-12".equals(runtimePreference));
     vulkanRuntime.setSelected("VULKAN".equals(runtimePreference));
     styleRuntimeButton(cuda13Runtime, cuda13Runtime.isSelected());
-    styleRuntimeButton(cuda12Runtime, cuda12Runtime.isSelected());
     styleRuntimeButton(vulkanRuntime, vulkanRuntime.isSelected());
     updateRuntimeHint();
     autoSave();
@@ -558,7 +569,6 @@ public final class SpeechGenerationPage extends VBox {
       }
     }
     cuda13Runtime.setDisable(!nvidiaEnabled);
-    cuda12Runtime.setDisable(!nvidiaEnabled);
     vulkanRuntime.setDisable(!gpuEnabled);
     if (gpuEnabled && !nvidiaEnabled && runtimePreference.startsWith("CUDA")) {
       chooseRuntime("VULKAN");
@@ -569,14 +579,13 @@ public final class SpeechGenerationPage extends VBox {
 
   private void updateRuntimeHint() {
     if (state == null) return;
-    String pack = "CUDA-12".equals(runtimePreference) ? "cuda-12.4" : "cuda-13.5";
+    String pack = runtimePreference.startsWith("CUDA") ? "CUDA" : "Vulkan";
     if (state.automatic.get()) {
-      boolean supported = !"CUDA-13".equals(runtimePreference) && !"CUDA-12".equals(runtimePreference)
+      boolean supported = !runtimePreference.startsWith("CUDA")
           || state.devices.stream().anyMatch(d -> d.enabled.get() && isNvidia(d));
       runtimeHint.setText(supported
           ? "Автоматическое размещение включено: NeuralSoul выберет устройство из разрешённых. "
-              + "Предпочтение backend: " + pack + (runtimePreference.startsWith("CUDA")
-                  ? " (при неудаче молча пробуется вторая CUDA-сборка)." : ".")
+              + "Предпочтение backend: " + pack + "."
           : "Внимание: CUDA выбран, но разрешённая NVIDIA GPU не обнаружена. "
               + "Выбери Vulkan или разреши NVIDIA GPU во вкладке Модели.");
       return;
@@ -585,15 +594,11 @@ public final class SpeechGenerationPage extends VBox {
     if (chosen == null) {
       runtimeHint.setText("Устройство не выбрано. Разреши CPU/GPU во вкладке Модели.");
     } else if ("CPU".equals(chosen.id)) {
-      runtimeHint.setText("Выбран CPU: CUDA/Vulkan не используется. "
-          + "Предпочтение " + pack + " сохранится для GPU.");
+      runtimeHint.setText("Выбран CPU: CUDA/Vulkan не используется.");
     } else if (runtimePreference.startsWith("CUDA") && !isNvidia(chosen)) {
       runtimeHint.setText("CUDA работает только с NVIDIA GPU. Для текущей видеокарты выбери Vulkan.");
     } else {
       runtimeHint.setText("Устройство: " + chosen.name + ". Backend: " + pack
-          + (runtimePreference.startsWith("CUDA")
-              ? " (при неудаче молча пробуется вторая CUDA-сборка)"
-              : "")
           + ". Доступность backend проверится при подключении движка.");
     }
   }
@@ -617,7 +622,7 @@ public final class SpeechGenerationPage extends VBox {
 
   /** The CUDA pack persisted from the runtime switch: which build to try first. */
   private String runtimePack() {
-    return "CUDA-12".equals(runtimePreference) ? "cuda-12.4" : "cuda-13.5";
+    return "auto";
   }
 
   private int selectedGpuIndex() {
@@ -631,11 +636,9 @@ public final class SpeechGenerationPage extends VBox {
 
   private void updateTextHint() {
     Option value = textMode.getValue();
-    textHint.setText(value != null && SpeechGenerationSettingsStore.INCREMENTAL.equals(value.id())
-        ? "Токены LLM поступают немедленно, Java собирает фразы и отправляет их по очереди. "
-            + "Один запрос /v1/audio/speech всё ещё содержит только завершённый текстовый чанк."
-        : "Режим чанков: LLM посылает частичные ответы, Java собирает фразы и отдаёт "
-            + "их TTS отдельными заданиями. Аудио каждого задания выводится потоком.");
+      textHint.setText(value != null && SpeechGenerationSettingsStore.INCREMENTAL.equals(value.id())
+        ? "Потоковый режим: законченные фразы поступают в ZONOS3 ещё во время генерации ответа LLM."
+        : "Чанк-режим: озвучивание начинается после получения и подтверждения полного ответа LLM.");
   }
 
   private HBox withFilePicker(TextField field, String title, String... patterns) {
@@ -662,7 +665,7 @@ public final class SpeechGenerationPage extends VBox {
 
   private void chooseReferenceWav() {
     FileChooser chooser = new FileChooser();
-    chooser.setTitle("Референс WAV для CosyVoice");
+    chooser.setTitle("Референс WAV для ZONOS3");
     chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("WAV audio", "*.wav"));
     File file = chooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
     if (file == null) return;
@@ -670,7 +673,7 @@ public final class SpeechGenerationPage extends VBox {
     try {
       Path target = chosen;
       if (!chosen.startsWith(workingDirectory)) {
-        Path refs = workingDirectory.resolve("model/tts/cosyvoice/refs");
+        Path refs = workingDirectory.resolve("model/tts/zonos3/refs");
         Files.createDirectories(refs);
         String original = chosen.getFileName().toString();
         String base = original.replaceFirst("(?i)\\.wav$", "")
@@ -722,13 +725,13 @@ public final class SpeechGenerationPage extends VBox {
   /** Map saved settings to the runtime switch. CPU/AUTO keep the current button. */
   private String runtimeFromSaved(String backend, String cudaPack) {
     if ("VULKAN".equals(backend)) return "VULKAN";
-    if ("CUDA".equals(backend)) return "cuda-12.4".equals(cudaPack) ? "CUDA-12" : "CUDA-13";
+    if ("CUDA".equals(backend)) return "CUDA-13";
     return runtimePreference;
   }
 
   /** Restore the common case where a WAV was copied before reference fields became persistent. */
   private String discoverSingleReferenceWav() {
-    Path refs = workingDirectory.resolve("model/tts/cosyvoice/refs");
+    Path refs = workingDirectory.resolve("model/tts/zonos3/refs");
     if (!Files.isDirectory(refs)) return "";
     try (var files = Files.list(refs)) {
       List<Path> wavs = files.filter(Files::isRegularFile)
@@ -777,6 +780,14 @@ public final class SpeechGenerationPage extends VBox {
       topK.setText(Integer.toString(f.topK()));
       speed.setText(Double.toString(f.speed()));
       chunkTokens.setText(Integer.toString(f.chunkTokens()));
+      minP.setText(Double.toString(f.minP()));
+      repetitionWindow.setText(Integer.toString(f.repetitionWindow()));
+      repetitionPenalty.setText(Double.toString(f.repetitionPenalty()));
+      silencePrefill.setText(Integer.toString(f.silencePrefillFrames()));
+      seed.setText(Long.toString(f.seed()));
+      emotion.setValue(f.emotion());
+      emotionDose.setText(Double.toString(f.emotionDose()));
+      volumeLeveling.setSelected(f.volumeLeveling());
     } finally {
       loadingControls = wasLoading;
     }
@@ -790,10 +801,13 @@ public final class SpeechGenerationPage extends VBox {
   private void installAutoSave() {
     ttsEnabled.addListener((obs, before, after) -> autoSave());
     textMode.valueProperty().addListener((obs, before, after) -> autoSave());
+    emotion.valueProperty().addListener((obs, before, after) -> autoSave());
+    volumeLeveling.selectedProperty().addListener((obs, before, after) -> autoSave());
 
     textSaveDelay.setOnFinished(event -> autoSave());
     for (TextField field : List.of(executable, model, voice, voicePrompt, refWav, refText, cpuThreads, host,
-        httpPort, temperature, topP, topK, speed, chunkTokens,
+        httpPort, temperature, topP, topK, speed, chunkTokens, minP, repetitionWindow,
+        repetitionPenalty, silencePrefill, seed, emotionDose,
         minChunk, maxChunk, flushDelay, queueLimit, startBuffer)) {
       field.textProperty().addListener((obs, before, after) -> {
         if (autoSaveReady && !loadingControls) textSaveDelay.playFromStart();
@@ -838,7 +852,7 @@ public final class SpeechGenerationPage extends VBox {
         return false;
       }
       // One unfinished numeric/path field must not prevent the user from enabling
-      // CosyVoice or changing CUDA/Vulkan. Preserve the last valid field values
+      // ZONOS3 or changing CUDA/Vulkan. Preserve the last valid field values
       // while saving switches, selections and device preferences immediately.
       try {
         Settings previous = store.load();
@@ -856,7 +870,9 @@ public final class SpeechGenerationPage extends VBox {
             cosy.voicePromptPath(), value(refWav), value(refText), backend, runtimePack(),
             "AUTO".equals(backend) ? cosy.deviceIndex() : selectedGpuIndex(),
             cosy.cpuThreads(), cosy.host(), cosy.httpPort(), cosy.temperature(), cosy.topP(),
-            cosy.topK(), cosy.speed(), cosy.chunkTokens());
+            cosy.topK(), cosy.speed(), cosy.chunkTokens(), cosy.minP(), cosy.repetitionWindow(),
+            cosy.repetitionPenalty(), cosy.silencePrefillFrames(), cosy.seed(), cosy.emotion(),
+            cosy.emotionDose(), cosy.volumeLeveling());
         store.save(new Settings(common, updated));
         feedback.setText("Переключатели сохранены. Проверь незаполненные или неверные поля: "
             + problem.getMessage());
@@ -878,49 +894,47 @@ public final class SpeechGenerationPage extends VBox {
             value(refWav), value(refText),
             effectiveSavedBackend(), runtimePack(), selectedGpuIndex(), integer(cpuThreads), value(host),
             integer(httpPort), decimal(temperature), decimal(topP), integer(topK),
-            decimal(speed), integer(chunkTokens)));
+            decimal(speed), integer(chunkTokens), decimal(minP), integer(repetitionWindow),
+            decimal(repetitionPenalty), integer(silencePrefill), longInteger(seed),
+            emotion.getValue() == null ? "" : emotion.getValue(), decimal(emotionDose),
+            volumeLeveling.isSelected()));
   }
 
-  /**
-   * Encode a reference WAV into a prompt_speech GGUF with the runtime's own
-   * cosyvoice-cli. Runs off the FX thread; the result fills the voice-prompt field.
-   */
+  /** Encode a reference WAV into a ZONOS3 192-d speaker embedding. */
   private void encodePromptSpeech() {
     if (!encodeInProgress.compareAndSet(false, true)) {
       promptFeedback.setText("Кодировка голоса уже выполняется.");
       return;
     }
     final String refWavRel = value(refWav);
-    final String promptText = refText.getText() == null ? "" : refText.getText().strip();
     final String voiceName = value(voice);
-    final String executableTemplate = value(executable);
     if (refWavRel.isBlank()) {
       encodeInProgress.set(false);
       promptFeedback.setText("Сначала выбери референс WAV.");
       return;
     }
-    if (promptText.isBlank()) {
+    if (voiceName.isBlank()) {
       encodeInProgress.set(false);
-      promptFeedback.setText("⚠ Введи в поле «Текст референса» дословно то, что произнесено в WAV.");
-      refText.requestFocus();
+      promptFeedback.setText("Введи имя голоса.");
+      voice.requestFocus();
       return;
     }
-    feedback.setText("Кодировка голоса… (CPU, обычно до пары минут)");
-    promptFeedback.setText("Подготовка кодировщика голоса…");
+    final boolean gpu;
+    try { gpu = !"CPU".equals(effectiveSavedBackend()); }
+    catch (Exception e) {
+      encodeInProgress.set(false);
+      promptFeedback.setText(e.getMessage());
+      return;
+    }
+    feedback.setText("Создание speaker embedding…");
+    promptFeedback.setText("ZONOS3 анализирует тембр референса…");
     encodeButton.setDisable(true);
     Thread thread = new Thread(() -> {
       String status;
       try {
-        var root = workingDirectory;
-        com.neuralsoul.service.tts.CosyVoicePromptBuilder.ensureFrontendModels(root,
-            message -> javafx.application.Platform.runLater(() -> promptFeedback.setText(
-                message + (message.contains("speech_tokenizer") ? " (~925 МБ, только один раз)" : ""))));
-        Path cli = com.neuralsoul.service.tts.CosyVoicePromptBuilder.resolveCli(
-            root, executableTemplate);
-        String tokenizer = com.neuralsoul.service.tts.CosyVoicePromptBuilder.findSpeechTokenizer(root);
-        String campplus = com.neuralsoul.service.tts.CosyVoicePromptBuilder.findCampplus(root);
-        String created = com.neuralsoul.service.tts.CosyVoicePromptBuilder.encode(
-            root, cli, tokenizer, campplus, refWavRel, promptText, voiceName);
+        Path createdPath = com.neuralsoul.service.tts.ZonosSpeakerEmbeddingBuilder.encode(
+            workingDirectory, workingDirectory.resolve(refWavRel), voiceName, gpu);
+        String created = workingDirectory.relativize(createdPath).toString().replace('\\', '/');
         javafx.application.Platform.runLater(() -> {
           loadingControls = true;
           voicePrompt.setText(created);
@@ -933,10 +947,10 @@ public final class SpeechGenerationPage extends VBox {
             feedback.setText("Голос создан, но остальные TTS-поля пока не готовы: " + created);
           }
         });
-        status = "Голос создан: " + created;
+        status = "Speaker embedding создан: " + created;
       } catch (Exception error) {
-        status = "Не удалось создать prompt speech: " + error.getMessage()
-            + " (лог: logs/tts-cosyvoice-frontend.log)";
+        status = "Не удалось создать speaker embedding: " + error.getMessage()
+            + " (лог: logs/tts-zonos3-speaker.log)";
       }
       final String message = status;
       encodeInProgress.set(false);
@@ -945,7 +959,7 @@ public final class SpeechGenerationPage extends VBox {
         promptFeedback.setText(message);
         feedback.setText(message);
       });
-    }, "cosy-prompt-encoder");
+    }, "zonos-speaker-encoder");
     thread.setDaemon(true);
     thread.start();
   }
@@ -982,7 +996,7 @@ public final class SpeechGenerationPage extends VBox {
         if (!services.tts().isRunning()) services.tts().start();
         services.tts().speak(words, services.player());
         services.player().finishSpeech();
-        status = "Тест TTS завершён. Сервер CosyVoice остаётся подключённым.";
+        status = "Тест TTS завершён. Сервер ZONOS3 остаётся подключённым.";
       } catch (Exception error) {
         status = "Ошибка TTS: " + error.getMessage();
       }
@@ -1045,6 +1059,7 @@ public final class SpeechGenerationPage extends VBox {
   }
   private static String value(TextField f) { return f.getText() == null ? "" : f.getText().strip(); }
   private static int integer(TextField f) { return Integer.parseInt(value(f)); }
+  private static long longInteger(TextField f) { return Long.parseLong(value(f)); }
   private static double decimal(TextField f) {
     return Double.parseDouble(value(f).replace(',', '.'));
   }

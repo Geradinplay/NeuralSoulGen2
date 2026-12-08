@@ -339,7 +339,7 @@ MEMORY RECALL TOOL:
     boolean speakThisTurn = speak;
     if (!speakThisTurn && cosyEnabled) {
       speakThisTurn = true;
-      System.out.println("[CosyVoice] LLM voice output enabled by CosyVoice model settings (legacy voice toggle is off)");
+      System.out.println("[ZONOS3] LLM voice output enabled by ZONOS3 model settings (legacy voice toggle is off)");
     }
     if (speakThisTurn && !cosyEnabled) {
       // Speech was requested, but TTS is disabled in the Voice tab. Without this gate the
@@ -477,11 +477,22 @@ MEMORY RECALL TOOL:
                 + "честно укажи, чего не хватает."));
       }
 
-      // Buffer every pass until it is known to be the final answer. TTS is deliberately
-      // NOT initialized here: intermediate reasoning/tool preambles must never be spoken.
-      // Only the final answer is synthesized after the loop.
+      // Chunk mode waits for a confirmed final answer. Incremental mode deliberately
+      // starts speaking completed phrases while the LLM is still generating; a detected
+      // tool call cancels that queue immediately.
       StreamingSpeechQueue speechQueue = null;
+      if (speak && services.tts() instanceof RoutingTtsService routing
+          && SpeechGenerationSettingsStore.INCREMENTAL.equals(routing.streamingSettings().textInputMode())) {
+        ensure(services.tts());
+        check(id);
+        speechQueue = new StreamingSpeechQueue(
+            services.tts(), services.player(), routing.streamingSettings(), ttsTraceId);
+        activeTtsQueue = speechQueue;
+        TtsTrace.log(ttsTraceId, "STREAMING_MODE_START", "mode=incremental");
+      }
       final StreamingSpeechQueue activeSpeechQueue = speechQueue;
+      final SquareBracketSpeechFilter speechFilter = activeSpeechQueue == null
+          ? null : new SquareBracketSpeechFilter(activeSpeechQueue::accept, ttsTraceId);
       // Keep collecting the complete pass for tool detection, history and memory, while
       // publishing only text that has already passed the marker filter to the chat UI.
       // Ambiguous tails such as "[[MEM" remain buffered inside the filter until they are
@@ -490,7 +501,9 @@ MEMORY RECALL TOOL:
       // contain a tool call or be rejected by the mandatory file-mutation policy.
       // Publishing here leaked every rejected retry into one chat bubble.
       StreamingMemoryToolFilter filter = new StreamingMemoryToolFilter(
-          profile, ttsTraceId, chunk -> {});
+          profile, ttsTraceId, chunk -> {
+            if (speechFilter != null) speechFilter.accept(chunk);
+          });
 
       MemoryRecallCall memoryCall = null;
       FileToolCall fileToolCall = null;
@@ -549,7 +562,7 @@ MEMORY RECALL TOOL:
         if (activeSpeechQueue != null) {
           // Let audio play concurrently with the final answer/bookkeeping.
           activeSpeechQueue.finish();
-          System.out.println("[CosyVoice/TTS] LLM stream complete; queued=" + activeSpeechQueue.submitted() + " phrases");
+          System.out.println("[ZONOS3/TTS] LLM stream complete; queued=" + activeSpeechQueue.submitted() + " phrases");
           TtsTrace.log(ttsTraceId, "LLM_TO_TTS_COMPLETE", "queuedPhrases=" + activeSpeechQueue.submitted());
           pendingSpeechQueue = activeSpeechQueue;
         }
@@ -773,11 +786,20 @@ MEMORY RECALL TOOL:
           try { pendingSpeechQueue.await(); }
           finally { if (activeTtsQueue == pendingSpeechQueue) activeTtsQueue = null; }
         } else {
-          TtsTrace.log("g" + id, "TTS_FALLBACK", "streamQueueUnavailable=true chars=" + answer.length());
-          emit(id, PipelineEvent.Type.STATUS, "Воспроизведение…");
-          try (TtsTrace.Scope traceScope = TtsTrace.with("g" + id + "-fallback")) {
-            services.tts().speak(answer, services.player());
-            services.player().finishSpeech();
+          RoutingTtsService finalRoutingTts = services.tts() instanceof RoutingTtsService routing ? routing : null;
+          if (finalRoutingTts == null) throw new IllegalStateException("Настройки очереди ZONOS3 недоступны");
+          TtsTrace.log("g" + id, "TTS_FINAL_QUEUE", "chars=" + answer.length());
+          emit(id, PipelineEvent.Type.STATUS, "Воспроизведение по фразам…");
+          StreamingSpeechQueue finalQueue = new StreamingSpeechQueue(
+              services.tts(), services.player(), finalRoutingTts.streamingSettings(), "g" + id + "-final");
+          activeTtsQueue = finalQueue;
+          try {
+            finalQueue.acceptCompleteText(answer);
+            finalQueue.finish();
+            TtsTrace.log("g" + id, "TTS_FINAL_QUEUE_READY", "phrases=" + finalQueue.submitted());
+            finalQueue.await();
+          } finally {
+            if (activeTtsQueue == finalQueue) activeTtsQueue = null;
           }
         }
         TtsTrace.log("g" + id, "TTS_TURN_DONE", "answerChars=" + answer.length());
@@ -1840,6 +1862,42 @@ Reply in the user's language.
    * a valid MEMORY_RECALL call aborts the current LLM stream and is executed by the pipeline.
    * Invalid [[...]] text is released back to the UI unchanged.
    */
+  private static final class SquareBracketSpeechFilter {
+    private final java.util.function.Consumer<String> output;
+    private final String traceId;
+    private final StringBuilder visible = new StringBuilder();
+    private int bracketDepth;
+
+    private SquareBracketSpeechFilter(java.util.function.Consumer<String> output, String traceId) {
+      this.output = output;
+      this.traceId = traceId;
+    }
+
+    private void accept(String text) {
+      if (text == null || text.isEmpty()) return;
+      for (int i = 0; i < text.length(); i++) {
+        char c = text.charAt(i);
+        if (c == '[') {
+          if (bracketDepth == 0) flushVisible();
+          bracketDepth++;
+        } else if (c == ']' && bracketDepth > 0) {
+          bracketDepth--;
+          if (bracketDepth == 0 && traceId != null)
+            TtsTrace.log(traceId, "TTS_BRACKET_BLOCK_SKIPPED", "closed=true");
+        } else if (bracketDepth == 0) {
+          visible.append(c);
+        }
+      }
+      flushVisible();
+    }
+
+    private void flushVisible() {
+      if (visible.length() == 0) return;
+      output.accept(visible.toString());
+      visible.setLength(0);
+    }
+  }
+
   private final class StreamingMemoryToolFilter {
     private final com.neuralsoul.avatar.AvatarTags.Stream avatarFilter;
     private final Profile profile;
