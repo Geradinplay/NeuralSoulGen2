@@ -47,7 +47,9 @@ public final class SpeechGenerationSettingsStore {
       String backend, String cudaPack, int deviceIndex, int cpuThreads, String host, int httpPort,
       double temperature, double topP, int topK, double speed, int chunkTokens,
       double minP, int repetitionWindow, double repetitionPenalty, int silencePrefillFrames,
-      long seed, String emotion, double emotionDose, boolean volumeLeveling) {
+      long seed, String emotion, double emotionDose, boolean volumeLeveling,
+      double levelTargetDb, int levelAttackMs, double levelMinGain, double levelMaxGain,
+      int levelSmoothingMs) {
     public static Cosy defaults() {
       return new Cosy(
           DEFAULT_COSY_EXECUTABLE,
@@ -55,7 +57,8 @@ public final class SpeechGenerationSettingsStore {
           DEFAULT_VOICE, "model/tts/zonos3/voices/russian-voice-averaged.embedding.npy", "", "",
           "AUTO", "auto", 0, 8, "127.0.0.1", 5020,
           0.75, 0.69, 80, 18.0, 600,
-          0.0, 96, 2.4, 5, 31L, "happy", 0.3, true);
+          0.0, 96, 2.4, 5, 31L, "happy", 0.3, true,
+          -33.0, 450, 0.25, 6.0, 1000);
     }
   }
 
@@ -122,7 +125,12 @@ public final class SpeechGenerationSettingsStore {
         longInteger(props, "engine.zonos.seed", c.seed()),
         str(props, "engine.zonos.emotion", c.emotion()),
         decimal(props, "engine.zonos.emotion-dose", c.emotionDose()),
-        bool(props, "engine.zonos.volume-leveling", c.volumeLeveling()));
+        bool(props, "engine.zonos.volume-leveling", c.volumeLeveling()),
+        decimal(props, "engine.zonos.level-target-db", c.levelTargetDb()),
+        integer(props, "engine.zonos.level-attack-ms", c.levelAttackMs()),
+        decimal(props, "engine.zonos.level-min-gain", c.levelMinGain()),
+        decimal(props, "engine.zonos.level-max-gain", c.levelMaxGain()),
+        integer(props, "engine.zonos.level-smoothing-ms", c.levelSmoothingMs()));
     Settings settings = new Settings(common, cosy);
     // Existing installations retain absolute choices in this properties file. Persist the
     // one-time CosyVoice -> ZONOS3 path migration so the old model cannot reappear in the UI.
@@ -182,6 +190,11 @@ public final class SpeechGenerationSettingsStore {
     put(p, "engine.zonos.emotion", cosy.emotion());
     put(p, "engine.zonos.emotion-dose", cosy.emotionDose());
     put(p, "engine.zonos.volume-leveling", cosy.volumeLeveling());
+    put(p, "engine.zonos.level-target-db", cosy.levelTargetDb());
+    put(p, "engine.zonos.level-attack-ms", cosy.levelAttackMs());
+    put(p, "engine.zonos.level-min-gain", cosy.levelMinGain());
+    put(p, "engine.zonos.level-max-gain", cosy.levelMaxGain());
+    put(p, "engine.zonos.level-smoothing-ms", cosy.levelSmoothingMs());
 
     Files.createDirectories(path.getParent());
     Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
@@ -240,6 +253,15 @@ public final class SpeechGenerationSettingsStore {
       throw new IllegalArgumentException("Некорректное имя эмоции");
     if (!Double.isFinite(f.emotionDose()) || f.emotionDose() < 0 || f.emotionDose() > 16)
       throw new IllegalArgumentException("Сила эмоции: 0–16");
+    if (!Double.isFinite(f.levelTargetDb()) || f.levelTargetDb() < -60 || f.levelTargetDb() > -6)
+      throw new IllegalArgumentException("Целевая громкость: -60…-6 dB");
+    inRange("Защита первого слова", f.levelAttackMs(), 0, 3000);
+    if (!Double.isFinite(f.levelMinGain()) || f.levelMinGain() < 0.05 || f.levelMinGain() > 1)
+      throw new IllegalArgumentException("Минимальный gain: 0.05–1");
+    if (!Double.isFinite(f.levelMaxGain()) || f.levelMaxGain() < 1 || f.levelMaxGain() > 20
+        || f.levelMaxGain() < f.levelMinGain())
+      throw new IllegalArgumentException("Максимальный gain: 1–20 и не меньше минимального");
+    inRange("Сглаживание громкости", f.levelSmoothingMs(), 0, 4000);
     requireRelative("EXE", f.executablePath());
     requireRelative("GGUF", f.modelPath());
     if (f.voice().isBlank()) throw new IllegalArgumentException("Имя голоса не указано");

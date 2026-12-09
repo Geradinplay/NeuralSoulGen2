@@ -164,7 +164,8 @@ public final class Zonos3TtsService implements TtsService {
         throw new IOException("ZONOS3 HTTP " + response.statusCode() + ": " + new String(bytes, StandardCharsets.UTF_8));
       if (bytes.length < 44 || !"RIFF".equals(new String(bytes, 0, 4, StandardCharsets.US_ASCII)))
         throw new IOException("ZONOS3 вернул некорректный WAV");
-      return f.volumeLeveling() ? ZonosWavLeveler.balance(bytes) : bytes;
+      return f.volumeLeveling() ? ZonosWavLeveler.balance(bytes, f.levelTargetDb(),
+          f.levelAttackMs(), f.levelMinGain(), f.levelMaxGain(), f.levelSmoothingMs()) : bytes;
     } finally { activeStream = null; }
   }
 

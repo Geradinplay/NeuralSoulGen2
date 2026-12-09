@@ -92,7 +92,11 @@ public final class StreamingSpeechQueue implements AutoCloseable {
           // Keep ellipses and combined punctuation ("...", "?!", "!..") in one phrase.
           while (end < pending.length() && isSentencePunctuation(pending.charAt(end))) end++;
           while (end < pending.length() && isClosingQuote(pending.charAt(end))) end++;
-          if (end == pending.length() || Character.isWhitespace(pending.charAt(end))) {
+          // At the live stream tail, a single '.' or '?' may only be the first
+          // character of "...", "?!" or "!.." arriving in the next LLM fragment.
+          // Wait for look-ahead; finish() is allowed to close the final sentence.
+          if ((end == pending.length() && force)
+              || (end < pending.length() && Character.isWhitespace(pending.charAt(end)))) {
             split = end;
             break;
           }
@@ -191,9 +195,13 @@ public final class StreamingSpeechQueue implements AutoCloseable {
             TtsTrace.log("QUEUE_WORKER_END", "processed=" + processed + " elapsedMs=" + elapsedMs());
             return;
           }
-          // Flush a partial, well-sized phrase when the LLM briefly pauses.
+          // Chunk mode may flush on a pause. Incremental mode must wait for sentence
+          // punctuation (or max length / end of answer); otherwise a short LLM pause
+          // can cut a word or intonation phrase in the middle.
           synchronized (this) {
-            if (!completed && pending.length() >= config.minChunkCharacters()) {
+            if (!completed
+                && !com.neuralsoul.config.SpeechGenerationSettingsStore.INCREMENTAL.equals(config.textInputMode())
+                && pending.length() >= config.minChunkCharacters()) {
               TtsTrace.log("QUEUE_FLUSH_TIMEOUT", "pendingChars=" + pending.length());
               drainSentences(true);
             }
