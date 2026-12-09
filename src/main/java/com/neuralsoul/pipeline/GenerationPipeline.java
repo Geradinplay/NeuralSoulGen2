@@ -455,10 +455,10 @@ MEMORY RECALL TOOL:
     boolean approvedDevelopmentPlan = initialMessages.stream()
         .map(ConversationTurn::content)
         .anyMatch(content -> content != null && content.contains("DEVELOPMENT_PLAN_APPROVED:"));
-    boolean enforceFileMutation = approvedDevelopmentPlan
-        || (agentSystemPrompt(ModelRole.FILE_SEARCH)
-            .contains("[FILE_TOOLS_POLICY:ENFORCE_MUTATIONS]")
-            && isFileMutationRequest(text, initialMessages));
+    boolean fileMutationIntent = isFileMutationRequest(text, initialMessages);
+    boolean enforceFileMutation = (approvedDevelopmentPlan || agentSystemPrompt(ModelRole.FILE_SEARCH)
+            .contains("[FILE_TOOLS_POLICY:ENFORCE_MUTATIONS]"))
+        && fileMutationIntent;
 
     for (int step = 1; unlimitedSteps || step <= maxSteps; step++) {
       check(id);
@@ -481,7 +481,7 @@ MEMORY RECALL TOOL:
       // starts speaking completed phrases while the LLM is still generating; a detected
       // tool call cancels that queue immediately.
       StreamingSpeechQueue speechQueue = null;
-      if (speak && services.tts() instanceof RoutingTtsService routing
+      if (speak && !enforceFileMutation && services.tts() instanceof RoutingTtsService routing
           && SpeechGenerationSettingsStore.INCREMENTAL.equals(routing.streamingSettings().textInputMode())) {
         ensure(services.tts());
         check(id);
@@ -529,7 +529,7 @@ MEMORY RECALL TOOL:
           System.out.println("[FileTool/Policy] rejected non-executing mutation draft #"
               + rejectedFileMutationDrafts + " chars=" + finalPass.length()
               + " pendingToolFailure=" + fileToolFailurePending);
-          if (!unlimitedSteps && (rejectedFileMutationDrafts >= 3 || step == maxSteps)) {
+          if (rejectedFileMutationDrafts >= 3 || (!unlimitedSteps && step == maxSteps)) {
             // Honest degradation instead of killing the whole turn: the model ignored the
             // tools, but the user still gets the draft plus an explicit warning that no
             // file was actually changed.
@@ -2800,8 +2800,8 @@ Reply in the user's language.
   private static final java.util.regex.Pattern FILE_MUTATION_INTENT =
       java.util.regex.Pattern.compile(
           "(?iu)(?:\\b(?:create|write|edit|change|update|modify|implement|fix|add)\\b"
-              + "|(?:создай|создать|добавь|добавить|измени|изменить|обнови|обновить|"
-              + "исправь|исправить|сделай|сделать|реализуй|реализовать|вставь|вставить)"
+              + "|\b(?:создай|создать|добавь|добавить|измени|изменить|обнови|обновить|"
+              + "исправь|исправить|сделай|сделать|реализуй|реализовать|вставь|вставить)\b"
               + "|ничего.{0,24}(?:не\\s+)?(?:поменял|изменил|создал))");
   private static final java.util.regex.Pattern FILE_CONTEXT_CUE =
       java.util.regex.Pattern.compile(

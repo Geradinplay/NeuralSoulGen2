@@ -39,6 +39,10 @@ import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.Tooltip;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextArea;
+import javafx.scene.control.Slider;
+import javafx.scene.canvas.Canvas;
+import javafx.scene.canvas.GraphicsContext;
+import javafx.scene.paint.Color;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
@@ -114,6 +118,13 @@ public final class SpeechGenerationPage extends VBox {
   private final TextField silencePrefill = field(), seed = field(), emotionDose = field();
   private final ComboBox<String> emotion = new ComboBox<>();
   private final CheckBox volumeLeveling = new CheckBox("Выравнивать громкость речи");
+  private final Slider levelTargetDb = slider(-60, -6, -33);
+  private final Slider levelAttackMs = slider(0, 3000, 450);
+  private final Slider levelMinGain = slider(.05, 1, .25);
+  private final Slider levelMaxGain = slider(1, 20, 6);
+  private final Slider levelSmoothingMs = slider(0, 4000, 1000);
+  private final Slider speakingRate = slider(6, 30, 18);
+  private final Canvas levelGraph = new Canvas(760, 190);
   private final Label textHint = wrap("");
   private final Label feedback = wrap("");
   private final Label promptFeedback = wrap("");
@@ -175,7 +186,6 @@ public final class SpeechGenerationPage extends VBox {
             "Min-p", minP,
             "Repetition window", repetitionWindow,
             "Repetition penalty", repetitionPenalty,
-            "Speaking rate", speed,
             "Max tokens", chunkTokens,
             "Silence prefill frames", silencePrefill,
             "Seed", seed,
@@ -184,6 +194,8 @@ public final class SpeechGenerationPage extends VBox {
         volumeLeveling,
         wrap("Стандартный профиль повторяет проверенные настройки: happy 0.3, silence prefill 5, "
             + "seed 31 и выравнивание громкости."));
+    VBox levelerAdvanced = buildLevelerCard();
+    VBox speakingRateAdvanced = buildSpeakingRateCard();
 
     VBox cosyServer = Ui.card("ZONOS3 · сервер",
         grid("Адрес", host,
@@ -211,7 +223,7 @@ public final class SpeechGenerationPage extends VBox {
 
     Node tabs = voiceTabs(
         new VoiceTab("Основные настройки", page(cosyRuntime, speechMode, cosyServer, testing, buttons, feedback)),
-        new VoiceTab("Продвинутые настройки", page(modelAdvanced, input, output)),
+        new VoiceTab("Продвинутые настройки", page(levelerAdvanced, speakingRateAdvanced, modelAdvanced, input, output)),
         new VoiceTab("Голосовые embeddings", page(voicePrompts)));
     VBox.setVgrow(tabs, Priority.ALWAYS);
     getChildren().addAll(
@@ -779,6 +791,7 @@ public final class SpeechGenerationPage extends VBox {
       topP.setText(Double.toString(f.topP()));
       topK.setText(Integer.toString(f.topK()));
       speed.setText(Double.toString(f.speed()));
+      speakingRate.setValue(f.speed());
       chunkTokens.setText(Integer.toString(f.chunkTokens()));
       minP.setText(Double.toString(f.minP()));
       repetitionWindow.setText(Integer.toString(f.repetitionWindow()));
@@ -788,6 +801,12 @@ public final class SpeechGenerationPage extends VBox {
       emotion.setValue(f.emotion());
       emotionDose.setText(Double.toString(f.emotionDose()));
       volumeLeveling.setSelected(f.volumeLeveling());
+      levelTargetDb.setValue(f.levelTargetDb());
+      levelAttackMs.setValue(f.levelAttackMs());
+      levelMinGain.setValue(f.levelMinGain());
+      levelMaxGain.setValue(f.levelMaxGain());
+      levelSmoothingMs.setValue(f.levelSmoothingMs());
+      drawLevelGraph();
     } finally {
       loadingControls = wasLoading;
     }
@@ -803,10 +822,20 @@ public final class SpeechGenerationPage extends VBox {
     textMode.valueProperty().addListener((obs, before, after) -> autoSave());
     emotion.valueProperty().addListener((obs, before, after) -> autoSave());
     volumeLeveling.selectedProperty().addListener((obs, before, after) -> autoSave());
+    for (Slider slider : List.of(levelTargetDb, levelAttackMs, levelMinGain, levelMaxGain, levelSmoothingMs))
+      slider.valueChangingProperty().addListener((obs, before, changing) -> {
+        if (!changing) autoSave();
+      });
+    speakingRate.valueChangingProperty().addListener((obs, before, changing) -> {
+      speed.setText(String.format(Locale.US, "%.1f", speakingRate.getValue()));
+      if (!changing) autoSave();
+    });
+    speakingRate.valueProperty().addListener((obs, before, after) ->
+        speed.setText(String.format(Locale.US, "%.1f", after.doubleValue())));
 
     textSaveDelay.setOnFinished(event -> autoSave());
     for (TextField field : List.of(executable, model, voice, voicePrompt, refWav, refText, cpuThreads, host,
-        httpPort, temperature, topP, topK, speed, chunkTokens, minP, repetitionWindow,
+        httpPort, temperature, topP, topK, chunkTokens, minP, repetitionWindow,
         repetitionPenalty, silencePrefill, seed, emotionDose,
         minChunk, maxChunk, flushDelay, queueLimit, startBuffer)) {
       field.textProperty().addListener((obs, before, after) -> {
@@ -872,7 +901,8 @@ public final class SpeechGenerationPage extends VBox {
             cosy.cpuThreads(), cosy.host(), cosy.httpPort(), cosy.temperature(), cosy.topP(),
             cosy.topK(), cosy.speed(), cosy.chunkTokens(), cosy.minP(), cosy.repetitionWindow(),
             cosy.repetitionPenalty(), cosy.silencePrefillFrames(), cosy.seed(), cosy.emotion(),
-            cosy.emotionDose(), cosy.volumeLeveling());
+            cosy.emotionDose(), cosy.volumeLeveling(), cosy.levelTargetDb(), cosy.levelAttackMs(),
+            cosy.levelMinGain(), cosy.levelMaxGain(), cosy.levelSmoothingMs());
         store.save(new Settings(common, updated));
         feedback.setText("Переключатели сохранены. Проверь незаполненные или неверные поля: "
             + problem.getMessage());
@@ -894,10 +924,12 @@ public final class SpeechGenerationPage extends VBox {
             value(refWav), value(refText),
             effectiveSavedBackend(), runtimePack(), selectedGpuIndex(), integer(cpuThreads), value(host),
             integer(httpPort), decimal(temperature), decimal(topP), integer(topK),
-            decimal(speed), integer(chunkTokens), decimal(minP), integer(repetitionWindow),
+            speakingRate.getValue(), integer(chunkTokens), decimal(minP), integer(repetitionWindow),
             decimal(repetitionPenalty), integer(silencePrefill), longInteger(seed),
             emotion.getValue() == null ? "" : emotion.getValue(), decimal(emotionDose),
-            volumeLeveling.isSelected()));
+            volumeLeveling.isSelected(), levelTargetDb.getValue(), (int)Math.round(levelAttackMs.getValue()),
+            levelMinGain.getValue(), levelMaxGain.getValue(),
+            (int)Math.round(levelSmoothingMs.getValue())));
   }
 
   /** Encode a reference WAV into a ZONOS3 192-d speaker embedding. */
@@ -1043,6 +1075,110 @@ public final class SpeechGenerationPage extends VBox {
   }
 
   private record VoiceTab(String title, Node content) {}
+
+  private VBox buildLevelerCard() {
+    levelGraph.setWidth(760);
+    levelGraph.setHeight(190);
+    for (Slider slider : List.of(levelTargetDb, levelAttackMs, levelMinGain, levelMaxGain, levelSmoothingMs))
+      slider.valueProperty().addListener((obs, before, after) -> drawLevelGraph());
+    volumeLeveling.selectedProperty().addListener((obs, before, after) -> drawLevelGraph());
+    drawLevelGraph();
+    return Ui.card("Выравнивание громкости · визуальная огибающая",
+        levelGraph,
+        grid("Целевая громкость", sliderRow(levelTargetDb, "%.1f dB"),
+            "Защита первого слова", sliderRow(levelAttackMs, "%.0f ms"),
+            "Минимальный gain", sliderRow(levelMinGain, "%.2f×"),
+            "Максимальный gain", sliderRow(levelMaxGain, "%.1f×"),
+            "Сглаживание", sliderRow(levelSmoothingMs, "%.0f ms")),
+        wrap("Синяя линия — пример исходной громкости, зелёная — результат. Затенённая область "
+            + "фиксирует gain на начале речи, чтобы первое слово не становилось громче остальных."));
+  }
+
+  private VBox buildSpeakingRateCard() {
+    speakingRate.setMajorTickUnit(4);
+    speakingRate.setMinorTickCount(3);
+    speakingRate.setShowTickMarks(true);
+    speakingRate.setShowTickLabels(true);
+    Label hint = wrap("");
+    Runnable update = () -> {
+      double value = speakingRate.getValue();
+      String description = value < 12 ? "медленная, размеренная речь"
+          : value < 16 ? "умеренно медленная речь"
+          : value < 21 ? "естественная разговорная скорость"
+          : value < 25 ? "быстрая речь" : "очень быстрая речь";
+      hint.setText(String.format(Locale.US,
+          "Speaking rate %.1f — %s. Значение напрямую передаётся в condition_values.speaking_rate.",
+          value, description));
+    };
+    speakingRate.valueProperty().addListener((obs, before, after) -> update.run());
+    update.run();
+    return Ui.card("Скорость произношения",
+        sliderRow(speakingRate, "%.1f"), hint,
+        wrap("Рабочий диапазон ZONOS3: 6–30. Проверенное стандартное значение: 18."));
+  }
+
+  private HBox sliderRow(Slider slider, String format) {
+    Label value = Ui.label("", "muted");
+    value.setMinWidth(74);
+    value.setAlignment(Pos.CENTER_RIGHT);
+    Runnable update = () -> value.setText(String.format(Locale.US, format, slider.getValue()));
+    slider.valueProperty().addListener((obs, before, after) -> update.run());
+    update.run();
+    HBox row = new HBox(10, slider, value);
+    HBox.setHgrow(slider, Priority.ALWAYS);
+    return row;
+  }
+
+  private void drawLevelGraph() {
+    GraphicsContext g = levelGraph.getGraphicsContext2D();
+    double w = levelGraph.getWidth(), h = levelGraph.getHeight();
+    g.setFill(Color.web("#111722"));
+    g.fillRoundRect(0, 0, w, h, 12, 12);
+    g.setStroke(Color.web("#293548"));
+    g.setLineWidth(1);
+    for (int i = 1; i < 5; i++) {
+      double y = i * h / 5;
+      g.strokeLine(0, y, w, y);
+    }
+    double attackX = Math.min(w * .65, 30 + levelAttackMs.getValue() / 3000.0 * w * .55);
+    g.setFill(Color.web("#f0b45a", .12));
+    g.fillRect(0, 0, attackX, h);
+    double target = Math.max(.08, Math.min(.82, (levelTargetDb.getValue() + 60) / 54.0));
+    double smoothing = levelSmoothingMs.getValue() / 4000.0;
+    double maxGain = levelMaxGain.getValue();
+    g.setStroke(Color.web("#57a7ff"));
+    g.setLineWidth(2);
+    g.beginPath();
+    for (int x = 0; x < (int)w; x++) {
+      double t = x / w;
+      double envelope = .20 + .28 * Math.sin(t * 13) + .12 * Math.sin(t * 37);
+      if (t < .07) envelope *= t / .07;
+      double y = h - 18 - Math.max(.03, envelope) * (h - 36);
+      if (x == 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.stroke();
+    g.setStroke(volumeLeveling.isSelected() ? Color.web("#62d68b") : Color.web("#687386"));
+    g.setLineWidth(3);
+    g.beginPath();
+    double targetY = h - 18 - target * (h - 36);
+    for (int x = 0; x < (int)w; x++) {
+      double t = x / w;
+      double settle = Math.min(1, x / Math.max(1, attackX));
+      double ripple = (1 - smoothing) * 8 * Math.sin(t * 18) / Math.max(1, maxGain / 3);
+      double y = targetY + ripple * settle;
+      if (x == 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.stroke();
+    g.setFill(Color.web("#aab6c8"));
+    g.fillText("first-word protection", 12, 18);
+    g.fillText(volumeLeveling.isSelected() ? "leveler enabled" : "leveler disabled", w - 105, 18);
+  }
+
+  private static Slider slider(double min, double max, double value) {
+    Slider slider = new Slider(min, max, value);
+    slider.setMaxWidth(Double.MAX_VALUE);
+    return slider;
+  }
 
   private static VBox page(Node... nodes) {
     VBox box = new VBox(12, nodes);
