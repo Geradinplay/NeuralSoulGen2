@@ -169,7 +169,14 @@ public final class AppController implements AutoCloseable {
     ScrollPane navigation = Ui.scroll(sidebar);
     navigation.setFitToHeight(true);
     navigation.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-    navigation.prefWidthProperty().bind(sidebar.prefWidthProperty().add(10));
+    // Do not reserve the expanded navigation scrollbar gutter in icon-only mode.
+    var compactNavigation = sidebar.prefWidthProperty().lessThan(170);
+    navigation.prefWidthProperty().bind(javafx.beans.binding.Bindings.when(compactNavigation)
+        .then(sidebar.prefWidthProperty().add(2))
+        .otherwise(sidebar.prefWidthProperty().add(10)));
+    navigation.vbarPolicyProperty().bind(javafx.beans.binding.Bindings.when(compactNavigation)
+        .then(ScrollPane.ScrollBarPolicy.NEVER)
+        .otherwise(ScrollPane.ScrollBarPolicy.AS_NEEDED));
     navigation.setMinWidth(0);
     root.setLeft(navigation);
     root.setCenter(content);
@@ -283,7 +290,7 @@ public final class AppController implements AutoCloseable {
                           // Only the author/status changes while the tool is working.
                           state.messages.set(
                               streamingMessageIndex,
-                              new ChatMessage(state.activeAgent.get().displayName(), streamingAnswer.toString()));
+                              streamingStatusMessage());
                         }
                       }
                       case THINK_END -> {
@@ -305,10 +312,19 @@ public final class AppController implements AutoCloseable {
                                   && streamingMessageIndex < state.messages.size()) {
                                 state.messages.set(
                                     streamingMessageIndex,
-                                    new ChatMessage(state.activeAgent.get().displayName(), streamingAnswer.toString()));
+                                    streamingStatusMessage());
                               }
                             });
                         pause.play();
+                      }
+                      case PROGRESS_TEXT -> {
+                        if (event.text() != null && !event.text().isBlank())
+                          updateStreamingReply(ensureStreamingReply().appendParagraph(event.text()));
+                      }
+                      case FILE_DIFF -> {
+                        // This event is emitted only after the actual file commit succeeds.
+                        // Record its current text offset; later LLM prose stays below it.
+                        updateStreamingReply(ensureStreamingReply().appendDiff(event.text()));
                       }
                       case TRANSCRIPT -> state.messages.add(new ChatMessage("Вы", event.text()));
                       case PLAN -> {
@@ -329,15 +345,7 @@ public final class AppController implements AutoCloseable {
                         state.activeRoute.set("");
                         memoryAgentActive = false;
                         state.activeAgent.set(AgentType.MAIN_LLM);
-                        if (streamingMessageIndex < 0) {
-                          streamingAnswer.setLength(0);
-                          streamingMessageIndex = state.messages.size();
-                          state.messages.add(new ChatMessage(state.activeAgent.get().displayName(), ""));
-                        }
-                        streamingAnswer.append(event.text());
-                        state.messages.set(
-                            streamingMessageIndex,
-                            new ChatMessage(state.activeAgent.get().displayName(), streamingAnswer.toString()));
+                        updateStreamingReply(ensureStreamingReply().appendText(event.text()));
                         responseShown = true;
                         state.status.set(state.activeAgent.get().displayName());
                       }
@@ -351,12 +359,10 @@ public final class AppController implements AutoCloseable {
                                 state.avatarAnimations.containsKey(command.animation()) ? command.animation() : null,
                                 state.avatarEmotions.containsKey(command.expression()) ? command.expression() : null))
                             .filter(command -> command.animation() != null || command.expression() != null).toList();
-                        ChatMessage finalMessage = new ChatMessage("Nina", event.text(), commands);
-                        if (streamingMessageIndex < 0) {
-                          state.messages.add(finalMessage);
-                        } else {
-                          state.messages.set(streamingMessageIndex, finalMessage);
-                        }
+                        // RESPONSE is the final tool-free pass, not the complete on-screen timeline.
+                        // Keep earlier prose and all inline diffs; append the final text after them.
+                        updateStreamingReply(ensureStreamingReply().appendParagraph(event.text())
+                            .withAvatarCommands(commands));
                         responseShown = true;
                         state.activeAgent.set(AgentType.IDLE);
                         state.status.set("");
@@ -388,6 +394,28 @@ public final class AppController implements AutoCloseable {
                       }
                     }
                   }));
+  }
+
+  // JavaFX thread only. The message itself owns the timeline so UI re-renders and
+  // active-agent changes cannot detach diffs from their text positions.
+  private ChatMessage ensureStreamingReply() {
+    if (streamingMessageIndex < 0 || streamingMessageIndex >= state.messages.size()) {
+      streamingAnswer.setLength(0);
+      streamingMessageIndex = state.messages.size();
+      state.messages.add(new ChatMessage("Nina", ""));
+    }
+    return state.messages.get(streamingMessageIndex).withAuthor("Nina");
+  }
+
+  private void updateStreamingReply(ChatMessage reply) {
+    streamingAnswer.setLength(0);
+    streamingAnswer.append(reply.text());
+    state.messages.set(streamingMessageIndex, reply);
+  }
+
+  private ChatMessage streamingStatusMessage() {
+    ChatMessage reply = state.messages.get(streamingMessageIndex);
+    return reply.withAuthor(reply.hasVisibleContent() ? "Nina" : state.activeAgent.get().displayName());
   }
 
   private void updateHeaderSystemButton(boolean running) {
@@ -1038,7 +1066,7 @@ public final class AppController implements AutoCloseable {
                   } else {
                     if (!responseShown) {
                       if (streamingMessageIndex >= 0 && streamingMessageIndex < state.messages.size()) {
-                        state.messages.set(streamingMessageIndex, new ChatMessage("Nina", answer));
+                        updateStreamingReply(ensureStreamingReply().appendParagraph(answer));
                         streamingMessageIndex = -1;
                         streamingAnswer.setLength(0);
                       } else {
@@ -1267,10 +1295,10 @@ public final class AppController implements AutoCloseable {
     pipeline.cancelPreservingContext(partial);
     if (streamingMessageIndex >= 0 && streamingMessageIndex < state.messages.size()) {
       ChatMessage current = state.messages.get(streamingMessageIndex);
-      if (current.text() == null || current.text().isBlank()) {
+      if (!current.hasVisibleContent()) {
         state.messages.remove(streamingMessageIndex);
       } else {
-        state.messages.set(streamingMessageIndex, new ChatMessage("Nina", current.text()));
+        state.messages.set(streamingMessageIndex, current.withAuthor("Nina"));
       }
     }
     streamingMessageIndex = -1;
@@ -1540,7 +1568,7 @@ public final class AppController implements AutoCloseable {
           case "read" -> "Прочитать файл";
           case "write" -> "Записать файл";
           case "edit" -> "Изменить файл";
-          case "patch" -> "Применить изменение";
+          case "patch", "apply_patch" -> "Применить изменение";
           case "grep" -> "Искать внутри файлов";
           case "delete" -> "Удалить файл или папку";
           default -> request.operation();

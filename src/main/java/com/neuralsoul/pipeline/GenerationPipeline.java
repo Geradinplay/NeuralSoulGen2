@@ -10,6 +10,8 @@ import java.util.concurrent.*;
 import java.util.function.Consumer;
 import com.neuralsoul.files.FileToolService;
 import com.neuralsoul.service.http.Json;
+import com.neuralsoul.files.editing.EditEngine;
+import com.neuralsoul.files.editing.FileCommandCodec;
 import com.neuralsoul.files.FilePermissionHandler;
 import com.neuralsoul.files.FilePermissionRequest;
 import com.neuralsoul.model.ModelRole;
@@ -376,7 +378,7 @@ MEMORY RECALL TOOL:
           - For conversation, questions, explanations, reviews or advice: answer normally without File Tools.
           - When the user asks you to actually change the project (including contextual feedback on work just completed, unless they clearly ask only why/how): inspect and modify the real files yourself with File Tools.
           Work in one continuous loop: inspect only what is needed -> call a real tool -> read its result -> continue or correct errors -> verify -> give one concise final answer.
-          Existing file: read and change it with edit/patch. Missing file: create it with write. write is create-only.
+          Existing file: read and change it with edit/patch. Missing file: create it with write. write can replace a whole file, with history if enabled; prefer edit/apply_patch.
           Never claim a filesystem change unless a mutating File Tool returned FILE_TOOL_RESULT.
           If FILE_TOOL_ERROR occurs, do not surrender or promise to retry later: correct the path/anchor and retry during this turn.
           """));
@@ -545,7 +547,7 @@ MEMORY RECALL TOOL:
                       ? "- Предыдущий File Tool завершился ошибкой. Не извиняйся и не обещай попробовать позже: перечитай актуальный файл и повтори исправленную операцию СЕЙЧАС.\n"
                       : "")
                   + "- Your next reply must perform the change itself: [[FILE_TOOL:write|path|content]] ONLY when the file does not exist; for an existing file use [[FILE_TOOL:edit|path|old text|new text]] or [[FILE_TOOL:patch|path|old text|new text]].\n"
-                  + "- write is create-only and never replaces an existing file. Read the existing file before edit/patch so the old-text anchor is exact.\n"
+                  + "- write replaces the entire file; prefer edit/apply_patch for existing files. Read the existing file before edit/patch so the old-text anchor is exact.\n"
                   + "- Do not write explanations before the tool call."));
           finalPass = null;
           continue;
@@ -616,6 +618,7 @@ MEMORY RECALL TOOL:
           finalPass = finalizeFromToolResult(id, text, model, profile, agentCall, previousResult);
           break;
         }
+        emitToolProgress(id, filter.agentTextForContinuation());
         String result = executeSubAgent(id, agentCall, model, profile);
         if (agentCall.role() == ModelRole.WEB_SEARCH) {
           if (isVerifiedWebResult(result)) suppressLongTermMemory = false;
@@ -636,6 +639,7 @@ MEMORY RECALL TOOL:
                   + "Use the existing result, reformulate the search, choose another tool, or finish the answer."));
           continue;
         }
+        emitToolProgress(id, filter.agentTextForContinuation());
         System.out.println("[DeepAnalysis] MEMORY_RECALL: " + memoryCall.query());
         List<MemoryRecord> recalled = hasActiveKind(profile, AgentGraph.Node.Kind.MEMORY) ? recallMemorySubAgent(id, memoryCall.query()) : List.of();
         lastToolLabel = "MEMORY_RECALL: " + memoryCall.query();
@@ -674,10 +678,11 @@ MEMORY RECALL TOOL:
         lastDuplicateFileCallKey = null;
         duplicateFileCallStreak = 0;
         System.out.println("[DeepAnalysis] FILE_TOOL " + fileToolCall.operation() + " args=" + fileToolCall.args().size());
+        emitToolProgress(id, filter.agentTextForContinuation());
         String toolResult = executeFileTool(id, profile, fileToolCall);
         fileToolResults.put(key, toolResult);
         boolean fileToolFailed = toolResult.startsWith("FILE_TOOL_ERROR");
-        boolean mutatingFileTool = Set.of("write", "edit", "patch", "delete").contains(
+        boolean mutatingFileTool = Set.of("write", "edit", "patch", "apply_patch", "delete").contains(
             fileToolCall.operation().toLowerCase(Locale.ROOT));
         if (fileToolFailed) {
           // A failed attempt was not executed successfully, so allow the exact same
@@ -1041,7 +1046,8 @@ MEMORY RECALL TOOL:
 
         Execution rules:
         - Perform changes immediately with real [[FILE_TOOL:write|path|content]], [[FILE_TOOL:edit|path|old text|new text]] or [[FILE_TOOL:patch|path|old text|new text]] calls; use [[FILE_TOOL:delete|path]] only when the task explicitly asks to remove files or folders. Never output file contents or ``` code blocks as chat text.
-        - Modify existing files with [[FILE_TOOL:edit]]/[[FILE_TOOL:patch]] (targeted replacement). [[FILE_TOOL:write]] is create-only and is allowed only for a NEW file; it refuses existing files.
+        - Prefer the JSON File Tool syntax: [[FILE_TOOL:{"operation":"apply_patch","patch":"*** Begin Patch\\n*** Update File: path\\n@@\\n-old\\n+new\\n*** End Patch"}]]. For edit use operation, path, oldString, newString, replaceAll; for write use operation, path, content. JSON escapes preserve code delimiters.
+        - Modify existing files with [[FILE_TOOL:edit]]/[[FILE_TOOL:patch]] (targeted replacement). write can replace a whole file; prefer targeted edit/apply_patch for existing files.
         - "Создать файл" may appear even when the file already exists from earlier work. If FILE_STATE (or a read) shows the file exists, treat the task as "create if missing, otherwise update": merge content with edit/patch instead of overwriting.
         - Discover unknown paths with [[FILE_TOOL:roots]] or [[FILE_TOOL:search|name]] before using them; never guess paths. At most 2-3 inspection calls total — after that you MUST perform the actual change.
         - If a tool call returns FILE_TOOL_ERROR (wrong path, old text not found), NEVER give up and NEVER report the failure as the task result. Run [[FILE_TOOL:search|file name]] to find the exact location and repeat the same action with the exact path from the search result. Only report failure after the search confirmed the file does not exist — and in that case create it with [[FILE_TOOL:write|full path|content]].
@@ -1939,7 +1945,7 @@ Reply in the user's language.
         }
 
         if (marker.genericDoubleBracket()) {
-          int close = pending.indexOf("]]", 2);
+          int close = FileCommandCodec.markerEnd(pending.toString()) - 2;
           if (close < 0) {
             if (finishing) { publish(pending.toString()); pending.setLength(0); }
             return;
@@ -2427,9 +2433,13 @@ Reply in the user's language.
     FileToolCall call = parseFileTool(task);
     if (call == null) {
       String plain = task == null ? "" : task.trim();
-      String[] parts = plain.split("\\|", -1);
-      if (parts.length >= 1 && Set.of("roots", "list", "glob", "search", "grep", "read",
-          "write", "edit", "patch", "delete").contains(parts[0].trim().toLowerCase(Locale.ROOT))) {
+      if (FileCommandCodec.jsonPayload(plain)) {
+        try { var decoded = FileCommandCodec.decode(plain); call = new FileToolCall(decoded.operation(), decoded.args(), plain); }
+        catch (IllegalArgumentException bad) { return "FILE_TOOL_ERROR: " + bad.getMessage(); }
+      }
+      String[] parts = plain.startsWith("apply_patch|") ? plain.split("\\|", 2) : plain.split("\\|", -1);
+      if (call == null && parts.length >= 1 && Set.of("roots", "list", "glob", "search", "grep", "read",
+          "write", "edit", "patch", "apply_patch", "delete").contains(parts[0].trim().toLowerCase(Locale.ROOT))) {
         List<String> args = new ArrayList<>();
         for (int i = 1; i < parts.length; i++) args.add(parts[i]);
         call = new FileToolCall(parts[0].trim(), args, plain);
@@ -2664,23 +2674,35 @@ Reply in the user's language.
 
   private FileToolCall parseFileTool(String text) {
     if (text == null || text.isBlank()) return null;
-    java.util.regex.Matcher matcher = FILE_TOOL_PATTERN.matcher(text);
-    if (!matcher.find()) return null;
-    String body = matcher.group(1);
+    java.util.regex.Matcher prefix = java.util.regex.Pattern.compile("\\[\\[FILE_TOOL\\s*:\\s*", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(text);
+    if (!prefix.find()) return null;
+    String candidate = text.substring(prefix.start());
+    int end = FileCommandCodec.markerEnd(candidate);
+    if (end < 0) return null;
+    String raw = candidate.substring(0, end);
+    String body = text.substring(prefix.end(), prefix.start() + end - 2);
+    if (FileCommandCodec.jsonPayload(body)) {
+      try {
+        FileCommandCodec.Command command = FileCommandCodec.decode(body);
+        return new FileToolCall(command.operation(), command.args(), raw);
+      } catch (IllegalArgumentException bad) {
+        return new FileToolCall("invalid_json", List.of(bad.getMessage()), raw);
+      }
+    }
     String[] first = body.split("\\|", 2);
     String operation = first[0].trim().toLowerCase(Locale.ROOT);
-    if (!Set.of("roots", "list", "glob", "search", "grep", "read", "write", "edit", "patch", "delete").contains(operation)) return null;
+    if (!Set.of("roots", "list", "glob", "search", "grep", "read", "write", "edit", "patch", "apply_patch", "delete").contains(operation)) return null;
     String rest = first.length > 1 ? first[1] : "";
     if (operation.equals("search")) {
       // New form is search|name. Keep the former search|root|name GUI prompt compatible.
       List<String> searchArgs = new ArrayList<>(Arrays.asList(rest.split("\\|", 2)));
-      return new FileToolCall(operation, searchArgs, matcher.group(0));
+      return new FileToolCall(operation, searchArgs, raw);
     }
     int expected = switch (operation) {
       case "roots" -> 0;
       case "glob", "grep", "write" -> 2;
       case "read", "edit", "patch" -> 3;
-      case "delete" -> 1;
+      case "delete", "apply_patch" -> 1;
       default -> 1;
     };
     List<String> args = new ArrayList<>();
@@ -2688,7 +2710,7 @@ Reply in the user's language.
       args.addAll(Arrays.asList(rest.split("\\|", expected)));
       while (args.size() < expected) args.add("");
     }
-    return new FileToolCall(operation, args, matcher.group(0));
+    return new FileToolCall(operation, args, raw);
   }
 
   private boolean hasActiveKind(Profile profile, AgentGraph.Node.Kind kind) {
@@ -2699,6 +2721,7 @@ Reply in the user's language.
   private String executeFileTool(long id, Profile profile, FileToolCall call) throws Exception {
     if (!hasActiveKind(profile, AgentGraph.Node.Kind.FILE_TOOLS)) return "FILE_TOOL_ERROR: File Tools отключён в схематике";
     String op = call.operation();
+    if (op.equals("invalid_json")) return "FILE_TOOL_ERROR: " + call.args().get(0);
     FileRouteSearchConfig routeConfig;
     synchronized (this) {
       routeConfig = fileRouteSearchConfigs.get(profile == null ? Profile.NORMAL : profile);
@@ -2706,9 +2729,9 @@ Reply in the user's language.
     fileTool.setPreferredRoots(routeConfig != null && routeConfig.enabled()
         ? routeConfig.routes() : List.of());
     boolean needsPermission = op.equals("grep") || op.equals("read") || op.equals("write")
-        || op.equals("edit") || op.equals("patch") || op.equals("delete");
+        || op.equals("edit") || op.equals("patch") || op.equals("apply_patch") || op.equals("delete");
     List<String> resolvedArgs = new ArrayList<>(call.args());
-    if (!resolvedArgs.isEmpty() && FileToolService.hasMask(resolvedArgs.get(0)) && needsPermission)
+    if (!resolvedArgs.isEmpty() && FileToolService.hasMask(resolvedArgs.get(0)) && needsPermission && !op.equals("apply_patch"))
       return "FILE_TOOL_ERROR: use a concrete path, not a wildcard, for " + op;
     if (op.equals("search")) {
       // Preferred syntax is search|query. Small models sometimes copy the protocol
@@ -2723,11 +2746,25 @@ Reply in the user's language.
         resolvedArgs.set(0, fileTool.resolveToolPath(resolvedArgs.get(0)));
       }
       // A one-argument search contains a query, not a path: never resolve it.
-    } else if (!resolvedArgs.isEmpty() && !op.equals("roots")) {
+    } else if (!resolvedArgs.isEmpty() && !op.equals("roots") && !op.equals("apply_patch")) {
       // Paths returned by roots/list/search are already concrete. resolveToolPath still
       // handles relative/env paths for direct read/write/edit/grep requests, and anchors
       // bare relative names to the preferred roots instead of the app's own CWD.
       resolvedArgs.set(0, fileTool.resolveToolPath(resolvedArgs.get(0)));
+    }
+    if (Set.of("write", "edit", "patch", "apply_patch").contains(op)) {
+      try {
+        EditEngine.Plan plan = fileTool.planMutation(op, resolvedArgs);
+        String diff = plan.diff();
+        boolean accepted = filePermissionHandler.request(new FilePermissionRequest(op, plan.paths(), "--- DIFF ---\n" + preview(diff)));
+        check(id);
+        if (!accepted) throw new CancellationException("Пользователь отказал в доступе к файлу");
+        plan.commit();
+        emit(id, PipelineEvent.Type.FILE_DIFF, preview(diff));
+        return "FILE_TOOL_RESULT " + op + "\n" + plan.paths() + "\n" + preview(diff);
+      } catch (java.io.IOException | IllegalArgumentException failure) {
+        return "FILE_TOOL_ERROR: " + failure.getMessage();
+      }
     }
     if (needsPermission) {
       String path = resolvedArgs.isEmpty() ? "" : resolvedArgs.get(0).trim();
@@ -2748,7 +2785,7 @@ Reply in the user's language.
           yield "Nina хочет изменить существующий файл.\n\n--- OLD ---\n" + preview(oldText)
               + "\n--- NEW ---\n" + preview(newText);
         }
-        case "delete" -> "Nina хочет удалить файл или папку (создаётся резервная копия .neuralsoul.bak).\n\nПуть: " + path;
+        case "delete" -> "Nina хочет удалить файл или папку (история сохраняется, если включена).\n\nПуть: " + path;
         default -> "";
       };
       System.out.println("[FileTool] waiting for permission: " + op + " " + path);
@@ -2992,6 +3029,17 @@ Reply in the user's language.
   private synchronized void check(long id) throws InterruptedException {
     if (id != generation || !running || Thread.currentThread().isInterrupted())
       throw new InterruptedException("Операция отменена");
+  }
+
+  /** Publish only Main LLM prose from an actual, accepted tool-call pass.
+   *  Rejected drafts, tool arguments, reasoning-agent internals and avatar commands stay out of the UI.
+   *  The final response still goes through the existing validation, memory and speech paths.
+   */
+  private void emitToolProgress(long id, String prefix) throws InterruptedException {
+    if (prefix == null || prefix.isBlank()) return;
+    String visible = com.neuralsoul.avatar.AvatarTags.clean(prefix, command -> {}).strip();
+    if (!visible.isBlank() && !TOOL_MARKER_PATTERN.matcher(visible).find())
+      emit(id, PipelineEvent.Type.PROGRESS_TEXT, visible);
   }
 
   private void emit(long id, PipelineEvent.Type type, String text) throws InterruptedException {

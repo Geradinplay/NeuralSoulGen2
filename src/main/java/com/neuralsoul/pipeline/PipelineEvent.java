@@ -12,10 +12,13 @@ public record PipelineEvent(long generation, Type type, String text,
     RESPONSE,
     MEMORY_SKIP,
     CHUNK,
+    /** User-visible prose of a completed Main LLM pass before an actual tool call. */
+    PROGRESS_TEXT,
     WARNING,
     ROUTE,
     THINK_START,
     THINK_END,
+    FILE_DIFF,
     /** Development mode: a plan proposal that waits for user approval in the chat UI. */
     PLAN
   }

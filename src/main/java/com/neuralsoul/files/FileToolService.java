@@ -1,6 +1,9 @@
 package com.neuralsoul.files;
 
 import java.io.IOException;
+import com.neuralsoul.files.editing.EditEngine;
+import com.neuralsoul.files.editing.FileBackupHistory;
+import com.neuralsoul.files.editing.PatchParser;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -32,7 +35,7 @@ public final class FileToolService {
         return glob(List.of(root, pattern));
       }
       if (op.equals("search") && args.size() >= 2 && hasMask(args.get(1))) return glob(args);
-      if (!args.isEmpty() && hasMask(args.get(0)) && !op.equals("roots"))
+      if (!args.isEmpty() && hasMask(args.get(0)) && !op.equals("roots") && !op.equals("apply_patch"))
         return "FILE_TOOL_ERROR: wildcard paths are allowed only for list/glob/search; use a concrete path.";
       return switch (op) {
       case "roots" -> roots(args);
@@ -44,9 +47,10 @@ public final class FileToolService {
       case "write" -> write(args);
       case "edit" -> edit(args);
       case "patch" -> patch(args);
+      case "apply_patch" -> applyMutation(op, args);
       case "delete" -> delete(args);
       default -> "FILE_TOOL_ERROR: unknown operation '" + operation
-          + "'. Supported: roots, list, glob, search, grep, read, write, edit, patch, delete.";
+          + "'. Supported: roots, list, glob, search, grep, read, write, edit, patch, apply_patch, delete.";
       };
     } catch (IllegalArgumentException | java.io.UncheckedIOException e) {
       return "FILE_TOOL_ERROR: " + e.getMessage();
@@ -232,51 +236,32 @@ public final class FileToolService {
     return out.toString();
   }
 
-  /**
-   * write is create-only. Existing files must be changed deliberately with edit/patch;
-   * silently appending or truncating here would corrupt structured HTML/CSS/Java files.
-   */
-  private String write(List<String> args) throws IOException {
-    Path p = path(require(args, 0, "path"));
-    String content = unescapeLiteralEscapes(require(args, 1, "content"));
-    Path parent = p.getParent();
-    if (parent != null) Files.createDirectories(parent);
-    Path actual = p.toAbsolutePath().normalize();
-    if (Files.isRegularFile(p)) {
-      return "FILE_TOOL_ERROR: file already exists: " + actual
-          + ". write is create-only and will not overwrite or append to an existing file. "
-          + "Read the relevant fragment and change it with "
-          + "[[FILE_TOOL:edit|" + actual + "|old text|new text]] or "
-          + "[[FILE_TOOL:patch|" + actual + "|old text|new text]].";
+  public EditEngine.Plan planMutation(String op, List<String> args) throws IOException {
+    if (op.equals("apply_patch")) return PatchParser.plan(require(args, 0, "patch"), this::mutationPath);
+    Path p = mutationPath(require(args, 0, "path"));
+    if (op.equals("write")) {
+      String content = argument(args, 1);
+      return EditEngine.write(p, args.size() > 2 && args.get(2).equals("json") ? content : unescapeLiteralEscapes(content));
     }
-    try {
-      Files.writeString(p, content, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
-    } catch (FileAlreadyExistsException race) {
-      return "FILE_TOOL_ERROR: file already exists: " + actual
-          + ". Use edit/patch; write never overwrites existing files.";
-    }
-    if (!Files.isRegularFile(actual))
-      return "FILE_TOOL_ERROR: write returned but file was not found after creation: " + actual;
-    return "FILE_TOOL_RESULT write\nCreated: " + actual
-        + "\nVerified: true\nSize: " + Files.size(actual) + " bytes"
-        + "\nContent:\n" + content;
+    boolean json = args.size() > 4 && args.get(4).equals("json");
+    String old = argument(args, 1), replacement = argument(args, 2);
+    return EditEngine.edit(p, json ? old : unescapeLiteralEscapes(old), json ? replacement : unescapeLiteralEscapes(replacement), args.size() > 3 && Boolean.parseBoolean(args.get(3)));
   }
-
-  private String edit(List<String> args) throws IOException {
-    Path p = path(require(args, 0, "path"));
-    String oldText = unescapeLiteralEscapes(require(args, 1, "old text"));
-    String newText = unescapeLiteralEscapes(require(args, 2, "new text"));
-    if (!Files.isRegularFile(p)) return "FILE_TOOL_ERROR: not a file: " + p;
-    String original = Files.readString(p, StandardCharsets.UTF_8);
-    int first = original.indexOf(oldText);
-    if (first < 0) return "FILE_TOOL_ERROR: old text was not found in " + p;
-    if (original.indexOf(oldText, first + oldText.length()) >= 0)
-      return "FILE_TOOL_ERROR: old text occurs more than once; provide a more specific edit.";
-    backup(p);
-    String changed = original.substring(0, first) + newText + original.substring(first + oldText.length());
-    Files.writeString(p, changed, StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
-    return "FILE_TOOL_RESULT edit\nEdited: " + p;
+  private Path mutationPath(String raw) {
+    if (raw.isBlank() || hasMask(raw)) throw new IllegalArgumentException("Concrete file path required");
+    return Path.of(resolveToolPath(raw)).toAbsolutePath().normalize();
   }
+  private static String argument(List<String> args, int index) {
+    if (index >= args.size() || args.get(index) == null) throw new IllegalArgumentException("Missing argument " + index);
+    return args.get(index);
+  }
+  private String applyMutation(String op, List<String> args) throws IOException {
+    EditEngine.Plan plan = planMutation(op, args);
+    plan.commit();
+    return "FILE_TOOL_RESULT " + op + "\n" + plan.paths() + "\n" + plan.diff();
+  }
+  private String write(List<String> args) throws IOException { return applyMutation("write", args); }
+  private String edit(List<String> args) throws IOException { return applyMutation("edit", args); }
 
   /**
    * Small local models sometimes send escaped text like "line1\\nline2\\t\\tline3"
@@ -298,40 +283,25 @@ public final class FileToolService {
 
   /** Focused exact replacement; named patch to match the higher-level agent vocabulary. */
   private String patch(List<String> args) throws IOException {
-    String result = edit(args);
-    return result.replaceFirst("FILE_TOOL_RESULT edit", "FILE_TOOL_RESULT patch");
+    return applyMutation("patch", args);
   }
 
-  /**
-   * Deletes a file or a directory tree. Every file is backed up to a sibling
-   * ".neuralsoul.bak" first, so deletions remain recoverable.
-   */
+  /** Snapshot each removed regular file before deletion, archive only successful removals. */
   private String delete(List<String> args) throws IOException {
     Path p = path(require(args, 0, "path"));
-    if (!Files.exists(p)) return "FILE_TOOL_ERROR: path does not exist: " + p;
-    if (Files.isRegularFile(p)) {
-      Path backup = p.resolveSibling(p.getFileName() + ".neuralsoul.bak");
-      Files.move(p, backup, StandardCopyOption.REPLACE_EXISTING);
-      return "FILE_TOOL_RESULT delete\nDeleted: " + p + "\nBackup: " + backup;
-    }
-    if (!Files.isDirectory(p)) return "FILE_TOOL_ERROR: unsupported path type: " + p;
+    if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) return "FILE_TOOL_ERROR: path does not exist: " + p;
     List<Path> all;
-    try (var stream = Files.walk(p)) {
-      all = stream.sorted(Comparator.reverseOrder()).toList();
-    }
-    int files = 0;
-    int dirs = 0;
+    try (var stream = Files.walk(p)) { all = stream.sorted(Comparator.reverseOrder()).toList(); }
+    int files = 0, dirs = 0;
     for (Path item : all) {
-      if (Files.isRegularFile(item)) {
-        backup(item);
-        files++;
-      } else if (Files.isDirectory(item)) {
-        dirs++;
-      }
+      boolean regular = Files.isRegularFile(item, LinkOption.NOFOLLOW_LINKS);
+      boolean directory = Files.isDirectory(item, LinkOption.NOFOLLOW_LINKS);
+      byte[] old = regular && FileBackupHistory.enabled() ? Files.readAllBytes(item) : null;
+      Files.delete(item);
+      if (regular) { files++; FileBackupHistory.recordDeletion(item, old); }
+      else if (directory) dirs++;
     }
-    for (Path item : all) Files.deleteIfExists(item);
-    return "FILE_TOOL_RESULT delete\nDeleted directory tree: " + p.toAbsolutePath().normalize()
-        + "\nFiles: " + files + ", directories: " + dirs;
+    return "FILE_TOOL_RESULT delete\nDeleted: " + p + "\nFiles: " + files + ", directories: " + dirs;
   }
 
   /**
@@ -366,12 +336,6 @@ public final class FileToolService {
     if (v.startsWith("\\\\") || (v.length() >= 2 && v.charAt(1) == ':')) return false;
     if (v.startsWith("~") || v.startsWith("%")) return false;
     return !Path.of(v).isAbsolute();
-  }
-
-  private static void backup(Path p) throws IOException {
-    if (!Files.exists(p) || !Files.isRegularFile(p)) return;
-    Path backup = p.resolveSibling(p.getFileName() + ".neuralsoul.bak");
-    Files.copy(p, backup, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
   }
 
   public static String resolvePath(String raw) {

@@ -7,9 +7,15 @@ import javafx.scene.control.*;
 import javafx.scene.layout.*;
 
 public final class Sidebar extends VBox {
+  private static final double EXPANDED_WIDTH = 170;
+  // The existing navigation button height is the base for both compact dimensions.
+  private static final double COMPACT_BUTTON_HEIGHT = 36;
+  private static final double SIDE_PADDING = 10;
   private final VBox profile =
       new VBox(4, Ui.label("Nina", "card-title"), Ui.label("● Локально", "green"));
   private final Map<String, Button> buttons = new LinkedHashMap<>();
+  private final HBox profileRow = Ui.row(Icons.of("spark"), profile);
+  private boolean compactMode;
 
   public Sidebar(Consumer<String> navigate) {
     this(navigate, () -> {});
@@ -17,8 +23,8 @@ public final class Sidebar extends VBox {
 
   public Sidebar(Consumer<String> navigate, Runnable systemToggle) {
     setSpacing(5);
-    setPadding(new Insets(10, 10, 16, 10));
-    setPrefWidth(170);
+    setPadding(new Insets(10, SIDE_PADDING, 16, SIDE_PADDING));
+    setPrefWidth(EXPANDED_WIDTH);
     getStyleClass().add("sidebar");
     String[][] items = {
       {"Главная", "home"},
@@ -46,7 +52,7 @@ public final class Sidebar extends VBox {
     Region gap = new Region();
     VBox.setVgrow(gap, Priority.ALWAYS);
 
-    getChildren().addAll(gap, Ui.row(Icons.of("spark"), profile));
+    getChildren().addAll(gap, profileRow);
     select("Главная");
     setSystemRunning(false);
   }
@@ -56,12 +62,27 @@ public final class Sidebar extends VBox {
   }
 
   public void setCompact(boolean compact) {
-    setPrefWidth(compact ? 64 : 170);
-    buttons.forEach(
-        (name, b) ->
-            b.setContentDisplay(compact ? ContentDisplay.GRAPHIC_ONLY : ContentDisplay.LEFT));
+    if (compactMode == compact) return;
+    compactMode = compact;
+    setPrefWidth(compact ? COMPACT_BUTTON_HEIGHT + 2 * SIDE_PADDING : EXPANDED_WIDTH);
+    setAlignment(compact ? Pos.TOP_CENTER : Pos.TOP_LEFT);
+    buttons.forEach((name, b) -> {
+      b.setContentDisplay(compact ? ContentDisplay.GRAPHIC_ONLY : ContentDisplay.LEFT);
+      if (compact) {
+        b.setMinSize(COMPACT_BUTTON_HEIGHT, COMPACT_BUTTON_HEIGHT);
+        b.setPrefSize(COMPACT_BUTTON_HEIGHT, COMPACT_BUTTON_HEIGHT);
+        b.setMaxSize(COMPACT_BUTTON_HEIGHT, COMPACT_BUTTON_HEIGHT);
+        b.setStyle("-fx-alignment:center;-fx-padding:0;");
+      } else {
+        b.setMinSize(Region.USE_COMPUTED_SIZE, Region.USE_COMPUTED_SIZE);
+        b.setPrefSize(Region.USE_COMPUTED_SIZE, Region.USE_COMPUTED_SIZE);
+        b.setMaxSize(Double.MAX_VALUE, Region.USE_COMPUTED_SIZE);
+        b.setStyle("");
+      }
+    });
     profile.setVisible(!compact);
     profile.setManaged(!compact);
+    profileRow.setAlignment(compact ? Pos.CENTER : Pos.CENTER_LEFT);
   }
 
   public void setSystemRunning(boolean running) {

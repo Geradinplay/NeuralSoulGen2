@@ -74,9 +74,12 @@ public final class ChatPage extends BorderPane {
                     Ui.card(
                         state.displayName(),
                         selectableText("Привет! Напиши сообщение внизу, чтобы начать разговор.", false)));
-          for (ChatMessage m : state.messages) {
+          ChatDiffLayout.Layout diffLayout = ChatDiffLayout.group(state.messages);
+          for (int messageIndex = 0; messageIndex < state.messages.size(); messageIndex++) {
+            if (diffLayout.embedded().contains(messageIndex)) continue;
+            ChatMessage m = state.messages.get(messageIndex);
             boolean thinking = "Think".equals(m.author());
-            Node body = renderMessage(m.text(), thinking);
+            Node body = "File Diff".equals(m.author()) ? diffBlock(m.text()) : renderReplyTimeline(m, thinking);
             String author = m.author() == null || m.author().isBlank() ? "Generating" : m.author();
             if ("Nina".equals(author)) author = state.displayName();
             boolean userMessage = "Вы".equals(m.author());
@@ -88,6 +91,12 @@ public final class ChatPage extends BorderPane {
               if (!tags.getChildren().isEmpty()) bubble.getChildren().add(tags);
             }
             bubble.getChildren().add(body);
+            for (ChatMessage change : diffLayout.attachments().getOrDefault(messageIndex, List.of())) {
+              VBox inlineDiff = new VBox(6, Ui.label("File Diff", "card-title"), diffBlock(change.text()));
+              inlineDiff.setMinWidth(0);
+              inlineDiff.setFillWidth(true);
+              bubble.getChildren().addAll(new Separator(), inlineDiff);
+            }
             bubble.getStyleClass().add(
                 thinking ? "think-bubble" : (userMessage ? "user-bubble" : "assistant-bubble"));
             if (thinking) {
@@ -121,7 +130,7 @@ public final class ChatPage extends BorderPane {
               avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
               avatar.setStyle("-fx-background-color:#293044;-fx-background-radius:10;");
               VBox message = new VBox(5, Ui.label(author,"card-title"), bubble);
-              if (!m.text().isBlank()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")),"muted"));
+              if (m.hasVisibleContent()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")),"muted"));
               message.setMinWidth(0);
               HBox.setHgrow(message, Priority.ALWAYS);
               HBox row = new HBox(10,avatar,message);
@@ -140,13 +149,14 @@ public final class ChatPage extends BorderPane {
           // Streaming chunks replace the existing assistant message, so they must not
           // steal the user's scroll position while Nina is generating.
           boolean appended = false;
+          boolean atBottom = scroll.getVvalue() >= 0.98;
           while (c.next()) {
             if (c.wasAdded() && !c.wasRemoved()) {
               appended = true;
             }
           }
           render.run();
-          if (appended) {
+          if (appended || atBottom) {
             javafx.application.Platform.runLater(() -> scroll.setVvalue(1));
           }
         });
@@ -306,7 +316,7 @@ public final class ChatPage extends BorderPane {
       case "read" -> "Прочитать файл";
       case "write" -> "Записать файл";
       case "edit" -> "Изменить файл";
-      case "patch" -> "Применить изменение";
+      case "patch", "apply_patch" -> "Применить изменение";
       case "grep" -> "Поиск внутри файлов";
       case "delete" -> "Удалить файл или папку";
       default -> request.operation();
@@ -374,7 +384,7 @@ public final class ChatPage extends BorderPane {
       if (next.find(bodyStart)) bodyEnd = next.start();
       String body = details.substring(bodyStart, bodyEnd).strip();
       box.getChildren().add(tag);
-      box.getChildren().add(codeBlock(lang, body.isEmpty() ? "(пусто)" : body));
+      box.getChildren().add("DIFF".equals(matcher.group(1)) ? diffBlock(body) : codeBlock(lang, body.isEmpty() ? "(пусто)" : body));
       from = bodyEnd;
     }
     if (from < details.length()) {
@@ -382,6 +392,46 @@ public final class ChatPage extends BorderPane {
       if (!tail.isBlank()) box.getChildren().add(selectableText(tail, false));
     }
     return box;
+  }
+
+  /** Text and actual file changes share the same message bubble in chronological order. */
+  private static Node renderReplyTimeline(ChatMessage message, boolean thinking) {
+    if (message.inlineDiffs().isEmpty()) return renderMessage(message.text(), thinking);
+    VBox timeline = new VBox(10);
+    timeline.setMinWidth(0);
+    timeline.setFillWidth(true);
+    for (ChatDiffLayout.Part part : ChatDiffLayout.timeline(message)) {
+      if (!part.diff()) {
+        timeline.getChildren().add(renderMessage(part.text(), thinking));
+      } else {
+        VBox inlineDiff = new VBox(6, Ui.label("File Diff", "card-title"), diffBlock(part.text()));
+        inlineDiff.setMinWidth(0);
+        inlineDiff.setFillWidth(true);
+        timeline.getChildren().add(inlineDiff);
+      }
+    }
+    return timeline;
+  }
+
+  private static Node diffBlock(String diff) {
+    VBox rows = new VBox(1);
+    int added = 0, removed = 0;
+    for (String line : diff.split("\\n", -1)) {
+      boolean header = line.startsWith("--- ") || line.startsWith("+++ ") || line.startsWith("@@");
+      boolean plus = !header && line.startsWith("+");
+      boolean minus = !header && line.startsWith("-");
+      if (plus) added++; if (minus) removed++;
+      Label row = new Label(line);
+      row.setMaxWidth(Double.MAX_VALUE);
+      row.setStyle("-fx-font-family:Consolas;-fx-font-size:12px;-fx-padding:2 7;" +
+          (plus ? "-fx-background-color:#214c38;-fx-text-fill:#a6efb4;" : minus ? "-fx-background-color:#522b35;-fx-text-fill:#ffacb7;" : header ? "-fx-background-color:#29354a;-fx-text-fill:#bcd0ee;" : ""));
+      rows.getChildren().add(row);
+    }
+    ScrollPane scroll = new ScrollPane(rows);
+    scroll.setFitToWidth(true); scroll.setMaxHeight(420); scroll.setPrefViewportHeight(Math.min(400, rows.getChildren().size()*22));
+    Button copy = new Button("Копировать diff");
+    copy.setOnAction(e -> { javafx.scene.input.ClipboardContent content = new javafx.scene.input.ClipboardContent(); content.putString(diff); javafx.scene.input.Clipboard.getSystemClipboard().setContent(content); });
+    return new VBox(6, new HBox(10, Ui.label("+" + added + " / −" + removed, "muted"), copy), scroll);
   }
 
   /** Picks a syntax-highlighting language from the target file extension. */

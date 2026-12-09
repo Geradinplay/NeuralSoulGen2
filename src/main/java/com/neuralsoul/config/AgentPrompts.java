@@ -87,6 +87,7 @@ Use File Tools when:
 
 Protocol: [[FILE_TOOL:roots]], [[FILE_TOOL:list|path]], [[FILE_TOOL:glob|root|pattern]], [[FILE_TOOL:search|name]], [[FILE_TOOL:grep|path|regex]], [[FILE_TOOL:read|path|offset|limit]], [[FILE_TOOL:write|path|content]], [[FILE_TOOL:edit|path|old text|new text]], [[FILE_TOOL:patch|path|old text|new text]].
 
+Prefer JSON mutation calls: [[FILE_TOOL:{"operation":"edit","path":"file.java","oldString":"old","newString":"new","replaceAll":false}]]. Use operation apply_patch with patch (Begin Patch format) or write with path and content. JSON protects delimiters in code.
 Do not guess file contents.
 Use search for fuzzy path discovery, glob for wildcard paths, grep for content, and read only when contents are needed. Use write/edit/patch for changes. Stop after emitting one tool call and wait for its result. Never expose internal tool commands to the user.
 
@@ -253,9 +254,11 @@ Use File Tool for real filesystem operations. Never invent paths.
 [FILE_TOOLS_POLICY:ENFORCE_MUTATIONS]
 Protocol: [[FILE_TOOL:roots]], [[FILE_TOOL:list|path]], [[FILE_TOOL:glob|root|pattern]], [[FILE_TOOL:search|name]], [[FILE_TOOL:grep|path|regex]], [[FILE_TOOL:read|path|offset|limit]], [[FILE_TOOL:write|path|content]], [[FILE_TOOL:edit|path|old text|new text]], [[FILE_TOOL:patch|path|old text|new text]], [[FILE_TOOL:delete|path]].
 
+Preferred mutation protocol: [[FILE_TOOL:{"operation":"apply_patch","patch":"*** Begin Patch\\n*** Update File: path\\n@@\\n-old\\n+new\\n*** End Patch"}]]. JSON edit uses path, oldString, newString, replaceAll; JSON write uses path, content. Write replaces entire file; history is saved if enabled.
+
 Tool selection rules:
 - MANDATORY: if the user asks to create, add, change, improve, fix, implement, or update files, execute write/edit/patch in this turn. Do not substitute instructions or a proposed code block for the real change.
-- Use delete only when the request explicitly asks to remove files or folders; every deleted file is backed up as ".neuralsoul.bak" first.
+- Use delete only when the request explicitly asks to remove files or folders; deleted regular files are archived if file history is enabled.
 - Follow-up phrases such as "add it", "change it", "do it yourself", and pronouns refer to the file/project already established in the conversation. Locate/read it when necessary and then modify it.
 - Never tell the user to create or edit a file manually when File Tool can do it. Report success only after FILE_TOOL_RESULT confirms it.
 - If filesystem roots are unknown, call roots once.

@@ -3,6 +3,8 @@ package com.neuralsoul.ui.pages;
 import com.neuralsoul.memory.MemoryService;
 import com.neuralsoul.model.AppState;
 import com.neuralsoul.ui.components.Ui;
+import com.neuralsoul.ui.styles.UiStyles;
+import javafx.scene.control.ScrollPane;
 import java.util.EnumMap;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
@@ -83,8 +85,47 @@ public final class MemoryHubPage extends VBox {
   private Node createPage(Section section) {
     return switch (section) {
       case MAIN -> new MemoryPage(memory, state.memorySettings, state, true);
-      case FILES -> new WorkspacePage(
-          "Файлы", state, attachFile, () -> {}, openProject, persist);
+      case FILES -> createFileMemory();
     };
   }
+  private Node createFileMemory() {
+    VBox root = new VBox(14);
+    root.setMinWidth(0);
+    root.setMaxWidth(Double.MAX_VALUE);
+    VBox host = new VBox();
+    WorkspacePage files = new WorkspacePage("Файлы", state, attachFile, () -> {},
+        openProject, persist, state.webSearches::clear, true);
+    ToggleButton paths = new ToggleButton("Файлы и проекты");
+    ToggleButton history = new ToggleButton("История изменений");
+    ToggleGroup group = new ToggleGroup();
+    paths.setToggleGroup(group);
+    history.setToggleGroup(group);
+    for (ToggleButton button : new ToggleButton[]{paths, history}) {
+      button.setMinWidth(0);
+      button.setMaxWidth(Double.MAX_VALUE);
+      HBox.setHgrow(button, Priority.ALWAYS);
+    }
+    FileBackupPage[] backup = new FileBackupPage[1];
+    Runnable update = () -> {
+      boolean showHistory = history.isSelected();
+      if (!showHistory) paths.setSelected(true);
+      UiStyles.voiceMode(paths, !showHistory);
+      UiStyles.voiceMode(history, showHistory);
+      if (showHistory) {
+        if (backup[0] == null) backup[0] = new FileBackupPage();
+        else backup[0].refresh();
+        host.getChildren().setAll(backup[0]);
+      } else host.getChildren().setAll(files);
+      for (Node parent = root.getParent(); parent != null; parent = parent.getParent()) {
+        if (parent instanceof ScrollPane scroll) { scroll.setVvalue(scroll.getVmin()); break; }
+      }
+    };
+    paths.setOnAction(e -> { paths.setSelected(true); update.run(); });
+    history.setOnAction(e -> { history.setSelected(true); update.run(); });
+    paths.setSelected(true);
+    root.getChildren().addAll(new HBox(8, paths, history), host);
+    update.run();
+    return root;
+  }
+
 }
