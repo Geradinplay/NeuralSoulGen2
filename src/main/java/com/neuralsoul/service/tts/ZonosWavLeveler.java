@@ -30,11 +30,22 @@ final class ZonosWavLeveler {
     int points = (frames + hop - 1) / hop;
     double[] gains = new double[points];
     double target = Math.pow(10, -33 / 20.0);
+    int firstVoice = 0;
+    while (firstVoice < frames && Math.abs(mono[firstVoice]) < .004f) firstVoice++;
+    if (firstVoice == frames) return wav;
+    // Initial codec silence must not make the AGC boost the first word. Measure the
+    // first voiced 450 ms looking forward, then hold that gain through the attack.
+    int attackEnd = Math.min(frames, firstVoice + Math.max(1, rate * 45 / 100));
+    double attackEnergy = 0;
+    for (int i = firstVoice; i < attackEnd; i++) attackEnergy += mono[i] * mono[i];
+    double attackRms = Math.sqrt(attackEnergy / Math.max(1, attackEnd - firstVoice));
+    double attackGain = clampGain(target / Math.max(attackRms, 1e-6));
     for (int p = 0; p < points; p++) {
       int center = p * hop, from = Math.max(0, center - window / 2), to = Math.min(frames, center + window / 2);
       double sum = 0; for (int i = from; i < to; i++) sum += mono[i] * mono[i];
       double rms = Math.sqrt(sum / Math.max(1, to - from));
-      gains[p] = Math.max(.2, Math.min(30, target / Math.max(rms, 1e-6)));
+      gains[p] = center <= attackEnd || rms < .004
+          ? attackGain : clampGain(target / rms);
     }
     double[] smooth = Arrays.copyOf(gains, gains.length);
     for (int p = 0; p < points; p++) {
@@ -51,6 +62,12 @@ final class ZonosWavLeveler {
       }
     }
     return out;
+  }
+
+  private static double clampGain(double gain) {
+    // Large boosts make breaths and codec prefill explode; six times is enough for
+    // useful leveling while preserving a natural consonant attack.
+    return Math.max(.25, Math.min(6.0, gain));
   }
 
   private static int findRate(byte[] wav) {
