@@ -3,6 +3,8 @@ package com.neuralsoul.ui.pages;
 import com.neuralsoul.config.*;
 import com.neuralsoul.model.*;
 import com.neuralsoul.model.Profile;
+import com.neuralsoul.service.http.OpenAiConnection;
+import javafx.concurrent.Task;
 import com.neuralsoul.ui.components.*;
 import java.nio.file.Path;
 import java.util.*;
@@ -25,14 +27,15 @@ public final class ResourcesPage extends VBox {
   private final VBox devicesHost = new VBox();
   private final VBox assignments;
   private enum ModelFilter {
-    ALL("Все модели"), LLM("LLM"), EMBEDDING("Embedding / память"), WEB_SEARCH("Web Search");
+    ALL("Все модели"), LLM("LLM (локальные)"), OPENAI("ChatGPT"), EMBEDDING("Embedding / память"), WEB_SEARCH("Web Search");
     private final String label;
     ModelFilter(String label) { this.label = label; }
     @Override public String toString() { return label; }
     boolean matches(ModelAssignment model) {
       return switch (this) {
         case ALL -> true;
-        case LLM -> model.generalModel();
+        case LLM -> model.generalModel() && !model.cloudModel();
+        case OPENAI -> model.cloudModel();
         case EMBEDDING -> model.memoryOnly;
         case WEB_SEARCH -> model.webSearchOnly;
       };
@@ -89,7 +92,7 @@ public final class ResourcesPage extends VBox {
 
     getChildren().addAll(
         Ui.label("Основные модели", "section-title"),
-        Ui.label("LLM, модели памяти, устройства и распределение вычислительных ресурсов", "muted"),
+        Ui.label("Локальные и облачные LLM, модели памяти и вычислительные ресурсы", "muted"),
         profileSelector());
 
     VBox modelContent = new VBox(10);
@@ -131,12 +134,15 @@ public final class ResourcesPage extends VBox {
             description,
             permissions));
 
+    // The connection editor is intentionally ABOVE the unified assignment list.
+    modelContent.getChildren().add(openAiAddCard());
     assignments =
         Ui.card(
             "Размещение моделей",
             Ui.label(
                 "В автоматическом режиме остаются доступны параметры и роли моделей; "
-                    + "NeuralSoul блокирует только ручной выбор устройства и изоляцию.",
+                    + "NeuralSoul блокирует только ручной выбор локального устройства и изоляцию. "
+                    + "Для ChatGPT выбирается облачная модель, а не устройство.",
                 "tiny"));
     modelFilter.getItems().setAll(ModelFilter.values());
     modelFilter.setValue(ModelFilter.ALL);
@@ -284,8 +290,8 @@ public final class ResourcesPage extends VBox {
     modelRows.getChildren().clear();
     for (ModelAssignment model : state.models) {
       if (searchPage() && !model.webSearchOnly) continue;
-      Node row = !model.generalModel() && model.roles.isEmpty()
-          ? unassignedModel(model) : assignment(model);
+      Node row = model.cloudModel() ? openAiAssignment(model)
+          : !model.generalModel() && model.roles.isEmpty() ? unassignedModel(model) : assignment(model);
       displayedModels.put(row, model);
       modelRows.getChildren().add(row);
     }
@@ -340,6 +346,7 @@ public final class ResourcesPage extends VBox {
 
   private void disableDeviceInAssignments(String id) {
     for (ModelAssignment model : state.models) {
+      if (model.cloudModel()) continue;
       model.placement(id).set(false);
       String remaining = ModelPlacement.without(model.device.get(), id);
       if (!Objects.equals(remaining, model.device.get())) {
@@ -358,6 +365,178 @@ public final class ResourcesPage extends VBox {
         model.device.set(fallback);
       }
     }
+  }
+
+  private VBox openAiAddCard() {
+    TextField alias = new TextField();
+    alias.setPromptText("Название подключения (необязательно)");
+    Label status = Ui.label("", "tiny"); status.setWrapText(true);
+    Button add = new Button("Continue with ChatGPT", Icons.of("globe"));
+    Label hint = Ui.label("Авторизация через браузер. Контекст отправляется в OpenAI. Лимиты подписки и расходование кредитов регулируются в аккаунте ChatGPT.", "tiny");
+    hint.setWrapText(true);
+    Button usage = Ui.button("Управление лимитами", "settings", this::openChatGptUsage);
+    VBox controls = new VBox(7, alias, Ui.row(add, usage, status));
+    add.setOnAction(e -> {
+      String name = alias.getText().strip(); String id = UUID.randomUUID().toString();
+      runOpenAiDiscovery(controls, status, () -> OpenAiConnection.discover(id), connection -> {
+        String cardName = name.isBlank() ? nextOpenAiName() : name;
+        state.addOpenAiModel(ModelAssignment.openAi(id, cardName, connection));
+        alias.clear(); modelFilter.setValue(ModelFilter.ALL); commitAndPersist();
+        state.status.set("Подключён ChatGPT: " + cardName);
+        status.setText("Найдено моделей: " + connection.models().size());
+      });
+    });
+    return Ui.card("Подключение ChatGPT", hint, controls);
+  }
+
+  private void openChatGptUsage() {
+    try { java.awt.Desktop.getDesktop().browse(java.net.URI.create("https://chatgpt.com/settings/usage")); }
+    catch (Exception ex) { state.status.set("Откройте https://chatgpt.com/settings/usage в браузере"); }
+  }
+
+  private String nextOpenAiName() {
+    int n = 1;
+    Set<String> names = new HashSet<>();
+    for (ModelAssignment m : state.models) names.add(m.name);
+    while (names.contains("OpenAI " + n)) n++;
+    return "OpenAI " + n;
+  }
+
+  /** Discovery never blocks JavaFX and never modifies a connection on failed authentication. */
+  private void runOpenAiDiscovery(Node controls, Label status,
+      java.util.concurrent.Callable<OpenAiConnection> request,
+      java.util.function.Consumer<OpenAiConnection> success) {
+    if (state.systemRunning.get() || state.systemStarting.get()) return;
+    controls.setDisable(true);
+    status.setText("Получение списка моделей…");
+    Task<OpenAiConnection> task = new Task<>() {
+      @Override protected OpenAiConnection call() throws Exception { return request.call(); }
+    };
+    task.setOnSucceeded(e -> {
+      controls.setDisable(false);
+      if (state.systemRunning.get() || state.systemStarting.get()) {
+        status.setText("Остановите систему, чтобы изменить подключение");
+        return;
+      }
+      try { success.accept(task.getValue()); }
+      catch (RuntimeException ex) { status.setText("Не удалось сохранить подключение"); }
+    });
+    task.setOnFailed(e -> {
+      controls.setDisable(false);
+      Throwable failure = task.getException();
+      // The direct HTTP transport never includes response bodies or authorization headers in errors.
+      String message = failure == null ? "Неизвестная ошибка" : Objects.toString(failure.getMessage(), "Ошибка подключения");
+      status.setText(message);
+      state.status.set("OpenAI: " + message);
+    });
+    Thread worker = new Thread(task, "openai-model-discovery");
+    worker.setDaemon(true);
+    worker.start();
+  }
+
+  private Node openAiAssignment(ModelAssignment model) {
+    Label name = Ui.label(model.name, "model-name");
+    Label connectionStatus = Ui.label("", "tiny");
+    connectionStatus.setWrapText(true);
+    ToggleButton useModel = Ui.toggle(model.enabled);
+    useModel.setTooltip(new Tooltip("Использовать это облачное подключение в текущем профиле"));
+    useModel.setOnAction(e -> { commitAndPersist(); refreshReasoningSelectors(); });
+    ComboBox<String> choice = new ComboBox<>();
+    choice.setPrefWidth(280);
+    choice.setMaxWidth(280);
+    choice.setMinWidth(120);
+    choice.setPromptText("Выберите GPT-модель");
+    choice.getItems().setAll(model.openAi.models());
+    String selected = model.remoteModelId.get();
+    if (selected != null && !selected.isBlank()) {
+      // Preserve the configured ID, even if the provider no longer lists it. Never silently switch a billed model.
+      if (!choice.getItems().contains(selected)) choice.getItems().add(0, selected);
+      choice.setValue(selected);
+    }
+    Runnable updateStatus = () -> {
+      boolean available = model.openAi.models().contains(model.remoteModelId.get());
+      connectionStatus.setText("ChatGPT · " + (model.openAi.hasCredential() ? "Авторизован" : "Требуется вход")
+          + " · " + model.openAi.models().size() + " моделей"
+          + (available ? "" : " · Выбранная модель недоступна, обновите список или выберите другую"));
+    };
+    choice.setOnAction(e -> {
+      String selectedId = choice.getValue();
+      if (selectedId == null) return;
+      model.remoteModelId.set(selectedId);
+      commitAndPersist(); updateStatus.run(); refreshReasoningSelectors();
+    });
+    choice.setTooltip(new Tooltip("Модель из списка OpenAI API. Выбор сохраняется для текущего профиля."));
+    HBox title = new HBox(8, Icons.of(model.icon), name);
+    title.setAlignment(Pos.CENTER_LEFT);
+    HBox.setHgrow(title, Priority.ALWAYS);
+    HBox top = new HBox(12, title, Ui.label("Использовать", "tiny"), useModel, choice);
+    top.setAlignment(Pos.CENTER_LEFT);
+
+    FlowPane roles = new FlowPane(10, 4);
+    for (ModelRole role : List.of(ModelRole.MAIN_LLM, ModelRole.CODING, ModelRole.REASONING,
+        ModelRole.COMPUTER_USE, ModelRole.GENERAL)) {
+      CheckBox check = new CheckBox(role.title());
+      check.setSelected(model.roles.contains(role));
+      check.setTooltip(new Tooltip(role.description()));
+      check.selectedProperty().addListener((obs, old, enabled) -> {
+        if (role == ModelRole.MAIN_LLM) {
+          if (enabled) {
+            model.enabled.set(true);
+            state.assignMainLlm(state.activeProfile.get(), model);
+            commitAndPersist(); rebuildAssignments();
+          } else if (model.roles.contains(ModelRole.MAIN_LLM)) check.setSelected(true);
+          return;
+        }
+        model.setRole(role, enabled);
+        commitAndPersist(); refreshReasoningSelectors();
+      });
+      roles.getChildren().add(check);
+    }
+    Button credentials = Ui.button(model.openAi.hasCredential() ? "Повторный вход" : "Войти через ChatGPT", "settings",
+        () -> editOpenAiLogin(model));
+    Button refresh = new Button("Обновить модели", Icons.of("refresh"));
+    refresh.setDisable(!model.openAi.hasCredential());
+    Button remove = Ui.button("Удалить", "trash", () -> {
+      Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+          "Удалить подключение «" + model.name + "»? Ноды, использующие его, нужно будет переназначить.",
+          ButtonType.OK, ButtonType.CANCEL);
+      if (getScene() != null && getScene().getWindow() != null) confirm.initOwner(getScene().getWindow());
+      confirm.setHeaderText("Удаление облачной модели");
+      if (confirm.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) {
+        state.removeOpenAiModel(model); commitAndPersist();
+        Thread logout = new Thread(() -> { try { model.openAi.signOut(); } catch (Exception ex) { javafx.application.Platform.runLater(() -> state.status.set("Не удалось подтвердить отзыв сессии. Проверьте доступ приложения в настройках ChatGPT.")); } }, "chatgpt-signout"); logout.setDaemon(true); logout.start();
+      }
+    });
+    HBox actions = Ui.row(credentials, refresh, Ui.button("Лимиты и кредиты", "settings", this::openChatGptUsage), Ui.spacer(), remove);
+    refresh.setOnAction(e -> runOpenAiDiscovery(actions, connectionStatus, model.openAi::refresh,
+        connection -> applyOpenAiRefresh(model, connection)));
+    VBox card = new VBox(7, top, connectionStatus, Ui.label("Роли модели", "tiny"), roles, actions);
+    card.getStyleClass().add("model-row");
+    updateStatus.run();
+    return card;
+  }
+
+  private void applyOpenAiRefresh(ModelAssignment model, OpenAiConnection connection) {
+    if (!state.models.contains(model)) return;
+    model.openAi.updateFrom(connection);
+    // Keep all profile selections unless a profile has never selected a model.
+    if (model.remoteModelId.get().isBlank()) model.remoteModelId.set(connection.models().get(0));
+    commitAndPersist(); rebuildAssignments();
+    state.status.set("Список моделей OpenAI обновлён: " + model.name);
+  }
+
+  private void editOpenAiLogin(ModelAssignment model) {
+    Dialog<ButtonType> dialog = new Dialog<>(); dialog.setTitle("ChatGPT · " + model.name);
+    if (getScene() != null && getScene().getWindow() != null) dialog.initOwner(getScene().getWindow());
+    if (getScene() != null) dialog.getDialogPane().getStylesheets().setAll(getScene().getStylesheets());
+    Label status = Ui.label("", "tiny"); status.setWrapText(true);
+    Button login = new Button("Continue with ChatGPT", Icons.of("globe"));
+    VBox controls = new VBox(8, login, status); controls.setPadding(new Insets(10)); controls.setPrefWidth(450);
+    dialog.getDialogPane().setContent(controls); dialog.getDialogPane().getButtonTypes().add(ButtonType.CANCEL);
+    login.setOnAction(e -> runOpenAiDiscovery(controls, status, model.openAi::signIn, connection -> {
+      applyOpenAiRefresh(model, connection); dialog.close();
+    }));
+    dialog.showAndWait();
   }
 
   private Node assignment(ModelAssignment model) {

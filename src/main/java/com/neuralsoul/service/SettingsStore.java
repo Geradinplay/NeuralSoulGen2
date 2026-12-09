@@ -95,6 +95,7 @@ public final class SettingsStore {
 
   public void load(AppState s) {
     values = new LinkedHashMap<>(gui().values());
+    loadOpenAiCards(s);
     s.avatarUri.set(get("avatar.uri", "ws://localhost:8001"));
     s.avatarFps.set(getInt("avatar.fps",60)==30?30:60);
     s.avatarIdle.set(getBoolean("avatar.idle",true));
@@ -425,11 +426,12 @@ public final class SettingsStore {
       roles.remove(ModelRole.MAIN_LLM);
       s.setModelProfileConfig(profile, m, new ModelAssignment.ProfileConfig(
           cfg.enabled(), cfg.device(), cfg.ctxSize(), cfg.maxOutputTokens(), cfg.fileSearchMaxVisited(), cfg.parallel(), cfg.batchSize(), cfg.ubatchSize(),
-          cfg.cacheTypeK(), cfg.cacheTypeV(), cfg.flashAttention(), cfg.extraLaunchArgs(), cfg.isolation(), roles, cfg.placements(), cfg.loras()));
+          cfg.cacheTypeK(), cfg.cacheTypeV(), cfg.flashAttention(), cfg.extraLaunchArgs(), cfg.isolation(), roles, cfg.placements(), cfg.loras(), cfg.remoteModelId()));
     }
   }
 
   public void save(AppState s) {
+    saveOpenAiCards(s);
     put("avatar.uri",s.avatarUri.get());
     put("avatar.fps",s.avatarFps.get());
     put("avatar.idle",s.avatarIdle.get());
@@ -584,6 +586,42 @@ public final class SettingsStore {
     });
   }
 
+  /** Only public metadata is stored. Never serialize API keys. */
+  private void saveOpenAiCards(AppState state) {
+    List<Map<String, Object>> cards = new ArrayList<>();
+    for (ModelAssignment m : state.models) {
+      if (!m.cloudModel()) continue;
+      cards.add(Map.of("id", m.fileName.substring("openai/".length()), "name", m.name,
+          "models", m.openAi.models()));
+    }
+    put("openai.cards", com.neuralsoul.service.http.Json.write(cards));
+  }
+
+  private void loadOpenAiCards(AppState state) {
+    try {
+      Object decoded = com.neuralsoul.service.http.Json.read(get("openai.cards", "[]"));
+      if (!(decoded instanceof List<?> cards)) return;
+      for (Object item : cards) {
+        try {
+          Map<String, Object> card = com.neuralsoul.service.http.Json.object(item);
+          String id = com.neuralsoul.service.http.Json.text(card.get("id"));
+          String name = com.neuralsoul.service.http.Json.text(card.get("name"));
+          if (name.isBlank()) continue;
+          if (state.models.stream().anyMatch(m -> m.fileName.equals("openai/" + id))) continue;
+          List<String> modelIds = new ArrayList<>();
+          if (card.get("models") instanceof List<?> ids)
+            for (Object modelId : ids) if (modelId instanceof String text) modelIds.add(text);
+          var connection = com.neuralsoul.service.http.OpenAiConnection.restore(id, modelIds);
+          state.addOpenAiModel(ModelAssignment.openAi(id, name, connection));
+        } catch (RuntimeException invalid) {
+          System.err.println("[OpenAI] Invalid saved connection metadata; skipped");
+        }
+      }
+    } catch (RuntimeException invalid) {
+      System.err.println("[OpenAI] Cannot restore saved connection metadata");
+    }
+  }
+
   private String modelSettingsKey(ModelAssignment m, Profile profile) {
     String base = "model." + (m.memoryOnly ? "memory." : "") + m.fileName;
     return profile == Profile.NORMAL ? base : "profile." + profile.key() + "." + base;
@@ -594,9 +632,9 @@ public final class SettingsStore {
     String base = "model." + (m.memoryOnly ? "memory." : "") + m.fileName;
     String k = profile == Profile.NORMAL ? base : "profile." + profile.key() + "." + base;
 
-    boolean enabled = getBoolean(k + ".enabled", fallback == null ? m.generalModel() : fallback.enabled());
-    int ctx = (int) clamp(getDouble(k + ".ctxSize", fallback == null ? 4096 : fallback.ctxSize()), 256, 262144);
-    int maxOutputTokens = (int) clamp(getDouble(k + ".maxOutputTokens", fallback == null ? 1024 : fallback.maxOutputTokens()), 64, 131072);
+    boolean enabled = getBoolean(k + ".enabled", fallback == null ? m.generalModel() && !m.cloudModel() : fallback.enabled());
+    int ctx = (int) clamp(getDouble(k + ".ctxSize", fallback == null ? m.ctxSize.get() : fallback.ctxSize()), 256, 262144);
+    int maxOutputTokens = (int) clamp(getDouble(k + ".maxOutputTokens", fallback == null ? m.maxOutputTokens.get() : fallback.maxOutputTokens()), 64, 131072);
     int fileSearchMaxVisited = (int) clamp(getDouble(k + ".fileSearchMaxVisited", fallback == null ? 120_000 : fallback.fileSearchMaxVisited()), 1_000, 5_000_000);
     int parallel = (int) clamp(getDouble(k + ".parallel", fallback == null ? 1 : fallback.parallel()), 1, 16);
     int batch = (int) clamp(getDouble(k + ".batchSize", fallback == null ? 512 : fallback.batchSize()), 32, 8192);
@@ -612,7 +650,10 @@ public final class SettingsStore {
     for (Device d : s.devices) detected.add(d.id);
     String fallbackDevice = fallback == null ? m.device.get() : fallback.device();
     String device = get(k, fallbackDevice);
-    if (!("Auto".equals(device) || ModelPlacement.available(device, detected))) device = "Auto";
+    if (m.cloudModel()) device = "";
+    else if (!("Auto".equals(device) || ModelPlacement.available(device, detected))) device = "Auto";
+    String remoteModelId = m.cloudModel() ? get(k + ".remoteModelId", fallback == null
+        ? m.remoteModelId.get() : fallback.remoteModelId()) : "";
 
     // Existing search role assignments remain active after an upgrade. New GGUFs
     // are merely discovered, NOT auto-enabled, until the user clicks Connect.
@@ -642,7 +683,7 @@ public final class SettingsStore {
       } catch (IllegalArgumentException ignored) {}
     }
     // An explicitly saved empty role list is meaningful for both types.
-    if (m.generalModel() && roles.isEmpty() && fallback == null && !rolesWereSaved)
+    if (m.generalModel() && !m.cloudModel() && roles.isEmpty() && fallback == null && !rolesWereSaved)
       roles.add(ModelRole.MAIN_LLM);
 
     Map<String, Boolean> placements = new LinkedHashMap<>();
@@ -660,7 +701,7 @@ public final class SettingsStore {
       loras.put(adapter.relativePath, new ModelAssignment.LoraConfig(loraEnabled, loraScale));
     }
     return new ModelAssignment.ProfileConfig(enabled, device, ctx, maxOutputTokens, fileSearchMaxVisited, parallel, batch, ubatch,
-        cacheK, cacheV, flashAttention, extraLaunchArgs, isolation, roles, placements, loras);
+        cacheK, cacheV, flashAttention, extraLaunchArgs, isolation, roles, placements, loras, remoteModelId);
   }
 
   private void saveModelProfile(
@@ -680,6 +721,7 @@ public final class SettingsStore {
     put(k + ".extraLaunchArgs", cfg.extraLaunchArgs());
     put(k + ".isolation", cfg.isolation());
     put(k, cfg.device());
+    if (m.cloudModel()) put(k + ".remoteModelId", cfg.remoteModelId());
     put(k + ".roles", cfg.roles().stream().map(ModelRole::name).sorted()
         .collect(java.util.stream.Collectors.joining(",")));
     for (Device d : s.devices)

@@ -70,7 +70,7 @@ public final class AgentGraphEditor extends BorderPane {
     role.setDisable(fixed);
     ComboBox<ModelAssignment> model = new ComboBox<>();
     model.setConverter(new javafx.util.StringConverter<>() {
-      public String toString(ModelAssignment m) { return m == null ? "" : m.name; }
+      public String toString(ModelAssignment m) { return m == null ? "" : m.displayName(); }
       public ModelAssignment fromString(String text) { return null; }
     });
     Runnable refreshModels = () -> {
@@ -79,9 +79,9 @@ public final class AgentGraphEditor extends BorderPane {
       model.getItems().setAll(state.models.stream().filter(m -> {
         // Model folders/categories only organize the Models page. They must not prevent a
         // custom graph node from receiving the purpose selected by the user.
-        if (ModelRole.GENERAL.title().equals(choice) || ModelRole.WEB_SEARCH.title().equals(choice)) return true;
         if (fixed && existing.kind() == AgentGraph.Node.Kind.WEB_SEARCH) return m.webSearchOnly;
         if (fixed && existing.kind() == AgentGraph.Node.Kind.MEMORY) return m.memoryOnly;
+        if (ModelRole.GENERAL.title().equals(choice) || ModelRole.WEB_SEARCH.title().equals(choice)) return true;
         return roles.containsKey(choice) && m.generalModel();
       }).toList());
       model.setValue(model.getItems().contains(previous) ? previous : null);

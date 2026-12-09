@@ -19,9 +19,11 @@ public final class ModelRuntimeManager implements AutoCloseable {
   public synchronized long pid() { return process != null && process.isAlive() ? process.pid() : -1L; }
   private Thread logDrainer;
   private ModelLaunchConfig active;
+  private com.neuralsoul.service.http.OpenAiLlmService cloudClient;
+  public synchronized com.neuralsoul.service.api.LlmService cloudService() { return cloudClient; }
 
   public synchronized boolean isRunning() {
-    return process != null && process.isAlive();
+    return (cloudClient != null && cloudClient.isRunning()) || (process != null && process.isAlive());
   }
 
   public synchronized ModelLaunchConfig active() {
@@ -41,6 +43,7 @@ public final class ModelRuntimeManager implements AutoCloseable {
     if (mains.size() > 1)
       throw new IllegalStateException("Для профиля " + state.activeProfile.get().label() + " выбрано несколько Main LLM");
     ModelAssignment model = mains.get(0);
+    if (model.cloudModel()) return ModelLaunchConfig.cloud(model, model.snapshotProfile(), model.maxOutputTokens.get());
 
     String device = state.automatic.get()
         ? placementPlan.device(AutomaticModelPlacement.Purpose.MAIN, model.fileName, model.device.get())
@@ -88,6 +91,14 @@ public final class ModelRuntimeManager implements AutoCloseable {
       return;
     }
 
+    if (cfg.remote() != null) {
+      var client = cfg.remote().client(cfg.maxOutputTokens());
+      client.start();
+      cloudClient = client;
+      active = cfg;
+      System.out.println("[Runtime] OpenAI API ready: " + cfg.name());
+      return;
+    }
     System.out.println("[Runtime] ===== START MODEL =====");
     System.out.println("[Runtime] Model: " + cfg.name());
     System.out.println("[Runtime] GGUF: " + cfg.modelPath());
@@ -314,6 +325,7 @@ public final class ModelRuntimeManager implements AutoCloseable {
 
   public synchronized void stop() {
     System.out.println("[Runtime] Stop requested");
+    if (cloudClient != null) { cloudClient.stop(); cloudClient = null; }
     Process p = process;
     process = null;
     active = null;

@@ -64,6 +64,7 @@ public final class AutomaticModelPlacement {
     if (state == null || !state.automatic.get()) return new Plan(Map.of(), List.of());
     Profile profile = state.activeProfile.get() == null ? Profile.NORMAL : state.activeProfile.get();
     List<Request> requests = collectRequests(state, profile);
+    requests.removeIf(request -> request.model().cloudModel());
 
     HardwareLocator hardware = HardwareLocator.getInstance();
     HardwareInfo hw = hardware.info();

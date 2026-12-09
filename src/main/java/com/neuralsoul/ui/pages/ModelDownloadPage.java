@@ -249,7 +249,7 @@ public final class ModelDownloadPage extends VBox {
         state.profile(profile).setModel(model.fileName, new ModelAssignment.ProfileConfig(
             false, cfg.device(), cfg.ctxSize(), cfg.maxOutputTokens(), cfg.fileSearchMaxVisited(),
             cfg.parallel(), cfg.batchSize(), cfg.ubatchSize(), cfg.cacheTypeK(), cfg.cacheTypeV(), cfg.flashAttention(), cfg.extraLaunchArgs(),
-            cfg.isolation(), cfg.roles(), cfg.placements(), cfg.loras()));
+            cfg.isolation(), cfg.roles(), cfg.placements(), cfg.loras(), cfg.remoteModelId()));
       }
       model.enabled.set(false);
       state.applyProfile(state.activeProfile.get() == null ? Profile.NORMAL : state.activeProfile.get());

@@ -272,6 +272,8 @@ public final class AppState {
     // machine-specific paths are stored for either regular or memory models.
     java.nio.file.Path root = java.nio.file.Path.of("model");
     scanModels(root, old, found);
+    // Cloud cards have stable logical IDs, not GGUF files. Rescans must retain them.
+    old.values().stream().filter(ModelAssignment::cloudModel).forEach(found::add);
     models.setAll(found);
 
     Set<String> existing = new LinkedHashSet<>();
@@ -288,6 +290,22 @@ public final class AppState {
       }
     }
     applyProfile(active);
+  }
+
+  /** Called by settings restoration and the Models page, on the JavaFX thread. */
+  public void addOpenAiModel(ModelAssignment model) {
+    if (!model.cloudModel() || models.stream().anyMatch(m -> m.fileName.equals(model.fileName)))
+      throw new IllegalArgumentException("Duplicate or invalid OpenAI card");
+    for (Profile profile : Profile.values()) this.profile(profile).setModel(model.fileName, model.snapshotProfile());
+    models.add(model);
+  }
+
+  public void removeOpenAiModel(ModelAssignment model) {
+    if (!model.cloudModel()) return;
+    models.remove(model);
+    Set<String> remaining = new LinkedHashSet<>();
+    for (ModelAssignment m : models) remaining.add(m.fileName);
+    for (ProfileState profile : profiles.values()) profile.removeMissingModels(remaining);
   }
 
   private void scanModels(java.nio.file.Path root,
@@ -458,7 +476,7 @@ public final class AppState {
 
       targetState.setModel(model.fileName, new ModelAssignment.ProfileConfig(
           cfg.enabled(), cfg.device(), cfg.ctxSize(), cfg.maxOutputTokens(), cfg.fileSearchMaxVisited(), cfg.parallel(), cfg.batchSize(), cfg.ubatchSize(),
-          cfg.cacheTypeK(), cfg.cacheTypeV(), cfg.flashAttention(), cfg.extraLaunchArgs(), cfg.isolation(), roles, cfg.placements(), cfg.loras()));
+          cfg.cacheTypeK(), cfg.cacheTypeV(), cfg.flashAttention(), cfg.extraLaunchArgs(), cfg.isolation(), roles, cfg.placements(), cfg.loras(), cfg.remoteModelId()));
     }
 
     if (target == activeProfile.get()) applyProfile(target);

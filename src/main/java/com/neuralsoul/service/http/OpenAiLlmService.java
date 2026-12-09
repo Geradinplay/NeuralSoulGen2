@@ -26,19 +26,30 @@ public final class OpenAiLlmService extends AbstractHttpService implements LlmSe
     this.requestOptions = requestOptions == null ? Map.of() : Map.copyOf(requestOptions);
   }
 
+  Map<String, Object> requestPayload(LlmConfig c, List<ConversationTurn> messages, String model, boolean streaming) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    String selected = http.directOpenAi() ? c.model() : (model == null || model.isBlank() ? c.model() : model);
+    if (!selected.isBlank()) payload.put("model", selected);
+    if (http.directOpenAi()) {
+      payload.put("input", messages.stream().map(m -> Map.of("role", "system".equals(m.role()) ? "developer" : m.role(), "content", m.content())).toList());
+      payload.put("store", false);
+      payload.put("stream", true);
+    } else {
+      payload.put("messages", messages.stream().map(m -> Map.of("role", m.role(), "content", m.content())).toList());
+      payload.put("temperature", c.temperature());
+      payload.put("max_tokens", c.maxTokens());
+      payload.putAll(requestOptions);
+      payload.put("stream", streaming);
+      if (streaming) payload.put("cache_prompt", true);
+    }
+    return payload;
+  }
+
   @Override
   public String generate(List<ConversationTurn> messages, String model) throws Exception {
+    if (http.directOpenAi()) return generateStreaming(messages, model, chunk -> {});
     LlmConfig c = config.get();
-    Map<String, Object> payload = new LinkedHashMap<>();
-    String selected = model == null || model.isBlank() ? c.model() : model;
-    if (!selected.isBlank()) payload.put("model", selected);
-    payload.put(
-        "messages",
-        messages.stream().map(m -> Map.of("role", m.role(), "content", m.content())).toList());
-    payload.put("temperature", c.temperature());
-    payload.put("max_tokens", c.maxTokens());
-    payload.putAll(requestOptions);
-    payload.put("stream", false);
+    Map<String, Object> payload = requestPayload(c, messages, model, false);
     byte[] body =
         request(
             c.endpoint(),
@@ -60,22 +71,13 @@ public final class OpenAiLlmService extends AbstractHttpService implements LlmSe
       throws Exception {
     requireRunning();
     LlmConfig c = config.get();
-    Map<String, Object> payload = new LinkedHashMap<>();
-    String selected = model == null || model.isBlank() ? c.model() : model;
-    if (!selected.isBlank()) payload.put("model", selected);
-    payload.put(
-        "messages",
-        messages.stream().map(m -> Map.of("role", m.role(), "content", m.content())).toList());
-    payload.put("temperature", c.temperature());
-    payload.put("max_tokens", c.maxTokens());
-    payload.putAll(requestOptions);
-    payload.put("stream", true);
-    // llama.cpp: explicitly allow reuse of the previous prompt/KV cache.
-    payload.put("cache_prompt", true);
+    Map<String, Object> payload = requestPayload(c, messages, model, true);
+    String selected = Objects.toString(payload.get("model"), "");
 
     StringBuilder answer = new StringBuilder();
     long started = System.nanoTime();
     int[] chunkCount = {0};
+    boolean[] completed = {false};
     if (TtsTrace.active()) TtsTrace.log("LLM_HTTP_START", "model=" + selected
         + " messages=" + messages.size() + " maxTokens=" + c.maxTokens() + " stream=true");
     http.stream(
@@ -91,14 +93,24 @@ public final class OpenAiLlmService extends AbstractHttpService implements LlmSe
           if (data.isEmpty() || "[DONE]".equals(data)) return;
           Object parsed = Json.read(data);
           Map<String, Object> root = Json.object(parsed);
-          Object choicesObject = root.get("choices");
-          if (!(choicesObject instanceof List<?> choices) || choices.isEmpty()) return;
-          Map<String, Object> choice = Json.object(choices.get(0));
-          Object deltaObject = choice.get("delta");
-          if (!(deltaObject instanceof Map<?, ?>)) return;
-          Object content = Json.object(deltaObject).get("content");
-          if (content == null) return;
-          String chunk = Json.text(content);
+          String chunk;
+          if (http.directOpenAi()) {
+            String type = Objects.toString(root.get("type"), "");
+            if ("response.completed".equals(type)) { completed[0] = true; return; }
+            if (Set.of("error", "response.failed", "response.incomplete").contains(type))
+              throw new IllegalStateException("ChatGPT: " + type);
+            if (!"response.output_text.delta".equals(type)) return;
+            chunk = Json.text(root.get("delta"));
+          } else {
+            Object choicesObject = root.get("choices");
+            if (!(choicesObject instanceof List<?> choices) || choices.isEmpty()) return;
+            Map<String, Object> choice = Json.object(choices.get(0));
+            Object deltaObject = choice.get("delta");
+            if (!(deltaObject instanceof Map<?, ?>)) return;
+            Object content = Json.object(deltaObject).get("content");
+            if (content == null) return;
+            chunk = Json.text(content);
+          }
           if (chunk.isEmpty()) return;
           answer.append(chunk);
           chunkCount[0]++;
@@ -112,6 +124,7 @@ public final class OpenAiLlmService extends AbstractHttpService implements LlmSe
     if (TtsTrace.active()) TtsTrace.log("LLM_HTTP_DONE", "chunks=" + chunkCount[0]
         + " chars=" + answer.length() + " elapsedMs="
         + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+    if (http.directOpenAi() && !completed[0]) throw new IllegalStateException("ChatGPT: поток завершился без response.completed");
     if (answer.length() == 0) throw new IllegalStateException("LLM вернул пустой streaming-ответ");
     return answer.toString();
   }
@@ -122,7 +135,15 @@ public final class OpenAiLlmService extends AbstractHttpService implements LlmSe
   }
 
   @Override
+  public void stop() {
+    if (http.directOpenAi()) http.cancelStreams();
+    super.stop();
+  }
+
+  @Override
   public List<String> listModels() throws Exception {
+    // Discovery belongs to the model card; the running cloud service is pinned to its selected model.
+    if (http.directOpenAi()) { requireRunning(); return List.of(config.get().model()); }
     EndpointConfig c = config.get().endpoint();
     byte[] body = request(c, "/v1/models", "GET", null, null);
     Object data = Json.object(Json.read(new String(body, StandardCharsets.UTF_8))).get("data");

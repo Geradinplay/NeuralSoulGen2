@@ -416,6 +416,7 @@ public final class AppController implements AutoCloseable {
       pipeline.stop();
       webSearchAgent.close();
       runtimeLifecycle.stopAll();
+      if (services != null && services.isInitialized()) services.selectMainLlm(null);
       state.systemRunning.set(false);
       sidebar.setSystemRunning(false);
       updateHeaderSystemButton(false);
@@ -481,7 +482,11 @@ public final class AppController implements AutoCloseable {
                 AutomaticModelPlacement.Plan placementPlan = AutomaticModelPlacement.plan(state);
                 placementPlan.printToLog();
                 ModelLaunchConfig config = runtime.snapshot(state, placementPlan);
-                if (services != null) services.setLlmMaxOutputTokens(config.maxOutputTokens());
+                if (services != null) {
+                  if (!services.isInitialized()) services.initialize(store.configs());
+                  services.selectMainLlm(null);
+                  services.setLlmMaxOutputTokens(config.maxOutputTokens());
+                }
                 SummarizationRuntimeManager.SummarizationTarget summarizationConfig =
                     summarizationRuntime.snapshot(state, placementPlan);
                 ModelLaunchConfig webSearchConfig = webSearchRuntime.snapshot(state, placementPlan);
@@ -626,6 +631,7 @@ public final class AppController implements AutoCloseable {
                   }
                 };
                 startupPlan.execute(startupEvents, () -> checkStartupCancelled(startupCancelled));
+                if (services != null) services.selectMainLlm(runtime.cloudService());
 
                 if (webSearchConfig != null) {
                   webSearchAgent.configure(webSearchConfig.name(), webSearchConfig.maxOutputTokens(),
@@ -773,7 +779,7 @@ public final class AppController implements AutoCloseable {
                         state.availableModels.setAll(
                             state.models.stream()
                                 .filter(m -> m.roles.contains(ModelRole.MAIN_LLM))
-                                .map(m -> m.name)
+                                .map(m -> m.cloudModel() ? m.remoteModelId.get() : m.name)
                                 .toList());
                         if (!state.availableModels.isEmpty())
                           state.selectedModel.set(state.availableModels.get(0));

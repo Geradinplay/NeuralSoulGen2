@@ -54,6 +54,11 @@ public final class GeneralAgentRuntimeManager implements AutoCloseable {
       if (!cfg.enabled()) continue;
       // If the same physical model is MAIN_LLM, GenerationPipeline reuses the already-running :8080 server.
       if (cfg.roles().contains(ModelRole.MAIN_LLM)) continue;
+      if (model.cloudModel()) {
+        ModelLaunchConfig launch = ModelLaunchConfig.cloud(model, cfg, cfg.maxOutputTokens());
+        result.add(new GeneralLaunch(normalize(model.fileName), launch.name(), launch, 0));
+        continue;
+      }
 
       String device = state.automatic.get()
           ? placementPlan.device(AutomaticModelPlacement.Purpose.GENERAL, model.fileName, cfg.device())
@@ -133,6 +138,15 @@ public final class GeneralAgentRuntimeManager implements AutoCloseable {
 
   private void startOne(GeneralLaunch launch) throws Exception {
     ModelLaunchConfig cfg = launch.config();
+    if (cfg.remote() != null) {
+      OpenAiLlmService client = cfg.remote().client(cfg.maxOutputTokens());
+      client.start();
+      String key = normalize(launch.modelKey());
+      clients.put(key, client);
+      active.put(key, launch);
+      System.out.println("[General/Runtime] OpenAI API ready: " + launch.displayName());
+      return;
+    }
     Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
     Path executable = root.resolve("runtime").resolve("llama").resolve("llama.exe");
     if (!Files.isRegularFile(executable))

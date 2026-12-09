@@ -130,7 +130,7 @@ public final class LoraPage extends VBox {
 
     availableModels.clear();
     for (ModelAssignment model : state.models) {
-      if (model.generalModel()) availableModels.add(model);
+      if (model.generalModel() && !model.cloudModel()) availableModels.add(model);
     }
 
     selectedModelIndex = 0;

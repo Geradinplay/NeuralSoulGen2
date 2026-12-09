@@ -71,9 +71,9 @@ public final class AgentTopology {
     boolean explicit = !explicitReasoning.isBlank() && !ProfileState.MAIN_LLM_REASONING.equals(explicitReasoning);
     if (explicit) reasoning = state.models.stream().filter(m -> AgentGraph.normalizeModelKey(m.fileName).equals(explicitReasoning)).findFirst().orElse(null);
     else if (reasoning == null && web != null) reasoning = main;
-    if (main != null) add(nodes, AgentGraph.mainId(), "Main LLM", main, ModelRole.MAIN_LLM, AgentGraph.Node.Kind.MAIN);
-    if (web != null) add(nodes, AgentGraph.webSearchId(), "Web Search", web, ModelRole.WEB_SEARCH, AgentGraph.Node.Kind.WEB_SEARCH);
-    if (reasoning != null) add(nodes, AgentGraph.reasoningId(), "Reasoning", reasoning, ModelRole.REASONING, AgentGraph.Node.Kind.MODEL_AGENT);
+    if (main != null) add(state, p, nodes, AgentGraph.mainId(), "Main LLM", main, ModelRole.MAIN_LLM, AgentGraph.Node.Kind.MAIN);
+    if (web != null) add(state, p, nodes, AgentGraph.webSearchId(), "Web Search", web, ModelRole.WEB_SEARCH, AgentGraph.Node.Kind.WEB_SEARCH);
+    if (reasoning != null) add(state, p, nodes, AgentGraph.reasoningId(), "Reasoning", reasoning, ModelRole.REASONING, AgentGraph.Node.Kind.MODEL_AGENT);
     else if (web != null && explicit) nodes.put(AgentGraph.reasoningId(), new AgentGraph.Node(AgentGraph.reasoningId(), "Reasoning · " + explicitReasoning, explicitReasoning, ModelRole.REASONING, AgentGraph.Node.Kind.MODEL_AGENT));
     ModelAssignment memory = null;
     for (ModelAssignment model : state.models) {
@@ -84,14 +84,14 @@ public final class AgentTopology {
           case MEMORY -> { if (memory == null || cfg.enabled()) memory = model; }
           default -> {
             if (role == ModelRole.REASONING && model == reasoning) continue;
-            add(nodes, AgentGraph.modelRoleId(role, model.fileName), role.title(), model, role, AgentGraph.Node.Kind.MODEL_AGENT);
+            add(state, p, nodes, AgentGraph.modelRoleId(role, model.fileName), role.title(), model, role, AgentGraph.Node.Kind.MODEL_AGENT);
           }
         }
       }
     }
-    add(nodes, AgentGraph.memoryId(), "Memory Search", memory, ModelRole.MEMORY, AgentGraph.Node.Kind.MEMORY);
-    add(nodes, AgentGraph.fileToolsId(), "File Tools", null, ModelRole.FILE_SEARCH, AgentGraph.Node.Kind.FILE_TOOLS);
-    add(nodes, AgentGraph.commandToolsId(), "Command Tools", null, ModelRole.FILE_SEARCH, AgentGraph.Node.Kind.COMMAND_TOOLS);
+    add(state, p, nodes, AgentGraph.memoryId(), "Memory Search", memory, ModelRole.MEMORY, AgentGraph.Node.Kind.MEMORY);
+    add(state, p, nodes, AgentGraph.fileToolsId(), "File Tools", null, ModelRole.FILE_SEARCH, AgentGraph.Node.Kind.FILE_TOOLS);
+    add(state, p, nodes, AgentGraph.commandToolsId(), "Command Tools", null, ModelRole.FILE_SEARCH, AgentGraph.Node.Kind.COMMAND_TOOLS);
     AgentGraph graph = state.agentGraph(p);
     for (AgentGraph.Node previous : graph.rememberedNodes().values()) {
       AgentGraph.Node current = nodes.get(previous.id());
@@ -104,7 +104,7 @@ public final class AgentTopology {
       AgentGraph.Node base = nodes.get(n.id());
       String modelKey = fixed && base != null && !base.modelKey().isBlank() ? base.modelKey() : n.modelKey();
       ModelAssignment model = state.models.stream().filter(a -> a.fileName.equals(modelKey)).findFirst().orElse(null);
-      String label = n.label() + (model == null ? "" : " · " + model.name);
+      String label = n.label() + (model == null ? "" : " · " + model.displayName(state.modelProfileConfig(p, model).remoteModelId()));
       String key = modelKey;
       nodes.put(n.id(), new AgentGraph.Node(n.id(), label, key, n.role(), n.kind(), n.description(), n.instruction()));
     }
@@ -148,9 +148,9 @@ public final class AgentTopology {
     return errors;
   }
 
-  private static void add(Map<String, AgentGraph.Node> nodes, String id, String label,
+  private static void add(AppState state, Profile profile, Map<String, AgentGraph.Node> nodes, String id, String label,
                           ModelAssignment model, ModelRole role, AgentGraph.Node.Kind kind) {
-    nodes.putIfAbsent(id, new AgentGraph.Node(id, label + (model == null ? "" : " · " + model.name),
+    nodes.putIfAbsent(id, new AgentGraph.Node(id, label + (model == null ? "" : " · " + model.displayName(state.modelProfileConfig(profile, model).remoteModelId())),
         model == null ? "" : model.fileName, role, kind));
   }
 

@@ -25,4 +25,23 @@ public record ModelLaunchConfig(
     boolean automatic,
     boolean allowSwap,
     boolean allowRamOffload,
-    List<LoraLaunchConfig> loras) {}
+    List<LoraLaunchConfig> loras,
+    com.neuralsoul.service.http.OpenAiConnection.Target remote) {
+  public ModelLaunchConfig(String name, Path modelPath, String device, Set<ModelRole> roles,
+      int threads, int ctxSize, int maxOutputTokens, int parallel, int batchSize, int ubatchSize,
+      String cacheTypeK, String cacheTypeV, String flashAttention, String extraLaunchArgs,
+      String isolation, int maxVramGb, boolean automatic, boolean allowSwap, boolean allowRamOffload,
+      List<LoraLaunchConfig> loras) {
+    this(name, modelPath, device, roles, threads, ctxSize, maxOutputTokens, parallel, batchSize, ubatchSize,
+        cacheTypeK, cacheTypeV, flashAttention, extraLaunchArgs, isolation, maxVramGb, automatic,
+        allowSwap, allowRamOffload, loras, null);
+  }
+
+  public static ModelLaunchConfig cloud(com.neuralsoul.model.ModelAssignment model,
+      com.neuralsoul.model.ModelAssignment.ProfileConfig cfg, int maxOutputTokens) {
+    var target = model.openAi.snapshot(cfg.remoteModelId());
+    return new ModelLaunchConfig(model.name + " / " + target.modelId(), null, "", Set.copyOf(cfg.roles()),
+        1, cfg.ctxSize(), maxOutputTokens, 1, 0, 0, "", "", "", "", "", 0, false, false, false,
+        List.of(), target);
+  }
+}

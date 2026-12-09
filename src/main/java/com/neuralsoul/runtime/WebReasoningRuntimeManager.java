@@ -48,6 +48,10 @@ public final class WebReasoningRuntimeManager implements AutoCloseable {
       throw new IllegalStateException("Не выбрана модель для Web Reasoning");
     ModelAssignment.ProfileConfig cfg = state.modelProfileConfig(profile, reasoningModel);
     if (cfg.roles().contains(ModelRole.MAIN_LLM)) return mainTarget(state, profile);
+    if (reasoningModel.cloudModel()) {
+      ModelLaunchConfig launch = ModelLaunchConfig.cloud(reasoningModel, cfg, cfg.maxOutputTokens());
+      return new ReasoningTarget(false, normalize(reasoningModel.fileName), launch.name(), launch, launch.maxOutputTokens());
+    }
 
     String device = state.automatic.get()
         ? placementPlan.device(AutomaticModelPlacement.Purpose.WEB_REASONING, reasoningModel.fileName, cfg.device())
@@ -80,6 +84,10 @@ public final class WebReasoningRuntimeManager implements AutoCloseable {
     ModelAssignment main = AgentTopology.mainModel(state, profile);
     if (main == null) throw new IllegalStateException("Не выбрана Main LLM для Web Reasoning");
     ModelAssignment.ProfileConfig cfg = state.modelProfileConfig(profile, main);
+    if (main.cloudModel()) {
+      ModelLaunchConfig launch = ModelLaunchConfig.cloud(main, cfg, cfg.maxOutputTokens());
+      return new ReasoningTarget(true, normalize(main.fileName), "Main LLM — " + launch.name(), launch, launch.maxOutputTokens());
+    }
     return new ReasoningTarget(true, normalize(main.fileName), "Main LLM — " + main.name, null,
         Math.max(64, cfg.maxOutputTokens()));
   }
@@ -88,6 +96,12 @@ public final class WebReasoningRuntimeManager implements AutoCloseable {
     stop();
     if (target == null) return;
     active = target;
+    if (target.config() != null && target.config().remote() != null) {
+      client = target.config().remote().client(target.maxOutputTokens());
+      client.start();
+      System.out.println("[WebReasoning] OpenAI API ready: " + target.displayName());
+      return;
+    }
     if (target.mainLlm()) {
       client = createClient(8080, target.maxOutputTokens());
       client.start();

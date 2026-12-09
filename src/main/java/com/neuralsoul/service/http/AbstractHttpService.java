@@ -43,7 +43,7 @@ public abstract class AbstractHttpService implements ManagedService {
     try {
       return http.request(c, path, method, type, body);
     } catch (Exception e) {
-      running = false;
+      if (!http.directOpenAi()) running = false;
       throw e;
     }
   }

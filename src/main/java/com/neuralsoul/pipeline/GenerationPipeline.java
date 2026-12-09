@@ -331,21 +331,12 @@ MEMORY RECALL TOOL:
 
   private GenerationResult process(long id, String text, String model, String mode, Profile profile, boolean speak)
       throws Exception {
-    // The former speech flag belongs to the legacy Workspace voice toggle. The CosyVoice
-    // model card has its own persisted enable flag; respect it for *every* entry point
-    // (typed chat, STT -> LLM and API requests), even when the old GUI toggle is off.
+    // The chat voice toggle controls whether this turn requests speech.
+    // Enabling the TTS runtime only makes speech available; it must not override mute.
     RoutingTtsService routingTts = services.tts() instanceof RoutingTtsService routing ? routing : null;
     boolean cosyEnabled = routingTts != null && routingTts.isCosyEnabled();
-    boolean speakThisTurn = speak;
-    if (!speakThisTurn && cosyEnabled) {
-      speakThisTurn = true;
-      System.out.println("[ZONOS3] LLM voice output enabled by ZONOS3 model settings (legacy voice toggle is off)");
-    }
-    if (speakThisTurn && !cosyEnabled) {
-      // Speech was requested, but TTS is disabled in the Voice tab. Without this gate the
-      // per-pass streaming is skipped, yet the final speak block still dialed the disabled
-      // runtime (legacy engine at :5002) and failed every turn with ConnectException.
-      speakThisTurn = false;
+    boolean speakThisTurn = speak && cosyEnabled;
+    if (speak && !cosyEnabled) {
       System.out.println("[TTS/Pipeline] TTS is disabled in voice settings; speech skipped for generation=" + id);
     }
     if (speakThisTurn) {

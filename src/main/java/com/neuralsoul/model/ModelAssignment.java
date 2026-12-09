@@ -1,6 +1,7 @@
 package com.neuralsoul.model;
 
 import java.util.*;
+import com.neuralsoul.service.http.OpenAiConnection;
 import javafx.beans.property.*;
 import javafx.collections.*;
 
@@ -10,6 +11,20 @@ public final class ModelAssignment {
   public final boolean memoryOnly;
   /** True only for GGUF files physically discovered under model/web_search. */
   public final boolean webSearchOnly;
+  public final OpenAiConnection openAi;
+  public final StringProperty remoteModelId = new SimpleStringProperty("");
+  public boolean cloudModel() { return openAi != null; }
+  public String displayName() { return displayName(remoteModelId.get()); }
+  public String displayName(String selectedModel) {
+    return cloudModel() && selectedModel != null && !selectedModel.isBlank() ? name + " / " + selectedModel : name;
+  }
+
+  public static ModelAssignment openAi(String id, String name, OpenAiConnection connection) {
+    if (id == null || !id.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"))
+      throw new IllegalArgumentException("Invalid OpenAI card ID");
+    return new ModelAssignment(name, "OpenAI API · Облачная LLM", "globe", "", "openai/" + id,
+        false, false, Objects.requireNonNull(connection));
+  }
 
   /** Excludes dedicated memory and web models from general LLM selectors. */
   public boolean generalModel() { return !memoryOnly && !webSearchOnly; }
@@ -38,7 +53,14 @@ public final class ModelAssignment {
   public record ProfileConfig(boolean enabled, String device, int ctxSize, int maxOutputTokens, int fileSearchMaxVisited, int parallel,
                               int batchSize, int ubatchSize, String cacheTypeK, String cacheTypeV, String flashAttention, String extraLaunchArgs,
                               String isolation, Set<ModelRole> roles, Map<String, Boolean> placements,
-                              Map<String, LoraConfig> loras) {}
+                              Map<String, LoraConfig> loras, String remoteModelId) {
+    public ProfileConfig(boolean enabled, String device, int ctxSize, int maxOutputTokens, int fileSearchMaxVisited, int parallel,
+        int batchSize, int ubatchSize, String cacheTypeK, String cacheTypeV, String flashAttention, String extraLaunchArgs,
+        String isolation, Set<ModelRole> roles, Map<String, Boolean> placements, Map<String, LoraConfig> loras) {
+      this(enabled, device, ctxSize, maxOutputTokens, fileSearchMaxVisited, parallel, batchSize, ubatchSize, cacheTypeK,
+          cacheTypeV, flashAttention, extraLaunchArgs, isolation, roles, placements, loras, "");
+    }
+  }
 
   public ModelAssignment(String name, String details, String icon, String device) {
     this(name, details, icon, device, extractGguf(details), false);
@@ -54,6 +76,11 @@ public final class ModelAssignment {
 
   public ModelAssignment(String name, String details, String icon, String device, String fileName,
                          boolean memoryOnly, boolean webSearchOnly) {
+    this(name, details, icon, device, fileName, memoryOnly, webSearchOnly, null);
+  }
+
+  private ModelAssignment(String name, String details, String icon, String device, String fileName,
+                          boolean memoryOnly, boolean webSearchOnly, OpenAiConnection openAi) {
     if (memoryOnly && webSearchOnly) throw new IllegalArgumentException("conflicting model categories");
     this.name = name;
     this.details = details;
@@ -62,7 +89,13 @@ public final class ModelAssignment {
     this.fileName = fileName;
     this.memoryOnly = memoryOnly;
     this.webSearchOnly = webSearchOnly;
-    if (memoryOnly || webSearchOnly) {
+    this.openAi = openAi;
+    if (cloudModel()) {
+      enabled.set(false);
+      ctxSize.set(OpenAiConnection.CONTEXT_BUDGET);
+      maxOutputTokens.set(OpenAiConnection.MAX_COMPLETION_TOKENS);
+      remoteModelId.set(openAi.models().stream().findFirst().orElse(""));
+    } else if (memoryOnly || webSearchOnly) {
       // Dedicated GGUF files are discovered but require an explicit role assignment.
       enabled.set(false);
     } else {
@@ -106,7 +139,7 @@ public final class ModelAssignment {
       l.put(adapter.relativePath, new LoraConfig(adapter.enabled.get(), adapter.scale.get()));
     return new ProfileConfig(enabled.get(), device.get(), ctxSize.get(), maxOutputTokens.get(), fileSearchMaxVisited.get(), parallel.get(),
         batchSize.get(), ubatchSize.get(), cacheTypeK.get(), cacheTypeV.get(), flashAttention.get(), extraLaunchArgs.get(), isolation.get(),
-        Set.copyOf(roles), p, l);
+        Set.copyOf(roles), p, l, remoteModelId.get());
   }
 
   /** Applies one profile's model configuration to the live JavaFX properties. */
@@ -114,6 +147,7 @@ public final class ModelAssignment {
     if (c == null) return;
     enabled.set(c.enabled());
     device.set(c.device());
+    remoteModelId.set(Objects.toString(c.remoteModelId(), ""));
     ctxSize.set(c.ctxSize());
     maxOutputTokens.set(c.maxOutputTokens());
     fileSearchMaxVisited.set(c.fileSearchMaxVisited());
@@ -139,7 +173,7 @@ public final class ModelAssignment {
   }
 
   public void refreshLoras(java.nio.file.Path modelRoot) {
-    if (memoryOnly || webSearchOnly) { loras.clear(); return; }
+    if (cloudModel() || memoryOnly || webSearchOnly) { loras.clear(); return; }
     Map<String, LoraSetting> old = new LinkedHashMap<>();
     for (LoraSetting l : loras) old.put(l.relativePath, l);
     java.nio.file.Path modelFile = modelRoot.resolve(fileName).normalize();

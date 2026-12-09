@@ -21,6 +21,7 @@ public final class ServiceLocator implements AutoCloseable {
   private static final ServiceLocator INSTANCE = new ServiceLocator();
 
   private volatile LlmService llm;
+  private LlmService localLlm;
   private volatile SttService stt;
   private volatile TtsService tts;
   private volatile AudioPlayer player;
@@ -49,12 +50,13 @@ public final class ServiceLocator implements AutoCloseable {
 
     HttpTransport http = new HttpTransport();
 
-    llm = new OpenAiLlmService(() -> {
+    localLlm = new OpenAiLlmService(() -> {
       com.neuralsoul.config.LlmConfig base = configs.llm();
       int maxTokens = llmMaxOutputTokens > 0 ? llmMaxOutputTokens : base.maxTokens();
       return new com.neuralsoul.config.LlmConfig(
           base.endpoint(), base.model(), base.systemPrompt(), base.temperature(), maxTokens);
     }, http);
+    llm = localLlm;
     stt = new MultipartSttService(configs::stt, http);
     SpeechGenerationSettingsStore ttsStore = new SpeechGenerationSettingsStore(configs.directory());
     tts = new RoutingTtsService(
@@ -75,6 +77,13 @@ public final class ServiceLocator implements AutoCloseable {
     llmMaxOutputTokens = Math.max(64, Math.min(131072, maxOutputTokens));
   }
 
+
+  /** Switch only at system startup, before the pipeline is enabled. null restores the original local service. */
+  public synchronized void selectMainLlm(LlmService remote) {
+    requireInitialized();
+    LlmService next = remote == null ? localLlm : remote;
+    if (llm != next) { llm.stop(); llm = next; }
+  }
 
   public LlmService llm() {
     requireInitialized();
@@ -113,7 +122,9 @@ public final class ServiceLocator implements AutoCloseable {
     player = null;
     tts = null;
     stt = null;
+    if (localLlm != null && localLlm != llm) localLlm.stop();
     llm = null;
+    localLlm = null;
     initialized = false;
   }
 

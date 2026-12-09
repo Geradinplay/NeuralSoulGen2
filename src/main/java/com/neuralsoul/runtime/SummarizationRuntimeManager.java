@@ -78,6 +78,11 @@ public final class SummarizationRuntimeManager implements AutoCloseable {
     // The summarization selector may use any model that is enabled on the Models page;
     // no additional agent role is required.
     if (cfg.roles().contains(ModelRole.MAIN_LLM)) return mainTarget(state, profile, model);
+    if (model.cloudModel()) {
+      int maxTokens = Math.min(4096, cfg.maxOutputTokens());
+      ModelLaunchConfig launch = ModelLaunchConfig.cloud(model, cfg, maxTokens);
+      return new SummarizationTarget(false, normalize(model.fileName), launch.name(), launch, maxTokens);
+    }
 
     String device = state.automatic.get()
         ? placementPlan.device(AutomaticModelPlacement.Purpose.SUMMARY, model.fileName, cfg.device())
@@ -108,6 +113,11 @@ public final class SummarizationRuntimeManager implements AutoCloseable {
 
   private SummarizationTarget mainTarget(AppState state, Profile profile, ModelAssignment main) {
     ModelAssignment.ProfileConfig cfg = state.modelProfileConfig(profile, main);
+    if (main.cloudModel()) {
+      int maxTokens = Math.min(4096, cfg.maxOutputTokens());
+      ModelLaunchConfig launch = ModelLaunchConfig.cloud(main, cfg, maxTokens);
+      return new SummarizationTarget(true, normalize(main.fileName), "Main LLM — " + launch.name(), launch, maxTokens);
+    }
     return new SummarizationTarget(true, normalize(main.fileName), "Main LLM — " + main.name, null,
         Math.min(384, Math.max(128, cfg.maxOutputTokens())));
   }
@@ -116,6 +126,12 @@ public final class SummarizationRuntimeManager implements AutoCloseable {
     stop();
     if (target == null) return;
     active = target;
+    if (target.config() != null && target.config().remote() != null) {
+      client = target.config().remote().client(target.maxOutputTokens());
+      client.start();
+      System.out.println("[Summary] OpenAI API ready: " + target.displayName());
+      return;
+    }
     if (target.mainLlm()) {
       client = createClient(8080, target.maxOutputTokens());
       client.start();
