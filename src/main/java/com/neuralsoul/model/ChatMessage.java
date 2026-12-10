@@ -8,7 +8,7 @@ import java.util.Objects;
 
 /** Visible reply text, avatar commands and ordered inline file diffs are separate data. */
 public record ChatMessage(String author, String text, List<AvatarTags.Command> avatarCommands,
-    LocalTime time, List<InlineDiff> inlineDiffs) {
+    LocalTime time, List<InlineDiff> inlineDiffs, List<java.nio.file.Path> attachments) {
   /** UTF-16 character offset in text, as used by String.substring. Equal offsets retain insertion order. */
   public record InlineDiff(int offset, String diff) {
     public InlineDiff {
@@ -21,12 +21,19 @@ public record ChatMessage(String author, String text, List<AvatarTags.Command> a
     text = Objects.requireNonNullElse(text, "");
     avatarCommands = List.copyOf(avatarCommands);
     inlineDiffs = List.copyOf(inlineDiffs);
+    attachments = List.copyOf(attachments);
     int previous = 0;
     for (InlineDiff diff : inlineDiffs) {
       if (diff.offset() < previous || diff.offset() > text.length())
         throw new IllegalArgumentException("Diff offsets must be ordered and inside the message");
       previous = diff.offset();
     }
+  }
+  public ChatMessage(String author, String text, List<AvatarTags.Command> commands, LocalTime time, List<InlineDiff> diffs) {
+    this(author, text, commands, time, diffs, List.of());
+  }
+  public static ChatMessage user(String text, List<java.nio.file.Path> attachments) {
+    return new ChatMessage("Вы", text, List.of(), LocalTime.now(), List.of(), attachments);
   }
   public ChatMessage(String author, String text) { this(author, text, List.of()); }
   public ChatMessage(String author, String text, List<AvatarTags.Command> commands) {
@@ -36,19 +43,19 @@ public record ChatMessage(String author, String text, List<AvatarTags.Command> a
     this(author, text, commands, time, List.of());
   }
 
-  public boolean hasVisibleContent() { return !text.isBlank() || !inlineDiffs.isEmpty(); }
+  public boolean hasVisibleContent() { return !text.isBlank() || !inlineDiffs.isEmpty() || !attachments.isEmpty(); }
 
   public ChatMessage withAuthor(String value) {
-    return new ChatMessage(value, text, avatarCommands, time, inlineDiffs);
+    return new ChatMessage(value, text, avatarCommands, time, inlineDiffs, attachments);
   }
 
   public ChatMessage withAvatarCommands(List<AvatarTags.Command> commands) {
-    return new ChatMessage(author, text, commands, time, inlineDiffs);
+    return new ChatMessage(author, text, commands, time, inlineDiffs, attachments);
   }
 
   public ChatMessage appendText(String value) {
     if (value == null || value.isEmpty()) return this;
-    return new ChatMessage(author, text + value, avatarCommands, time, inlineDiffs);
+    return new ChatMessage(author, text + value, avatarCommands, time, inlineDiffs, attachments);
   }
 
   /** A completed, visible LLM pass starts a new paragraph, not a new chat bubble. */
@@ -61,6 +68,6 @@ public record ChatMessage(String author, String text, List<AvatarTags.Command> a
     if (diff == null || diff.isBlank()) return this;
     List<InlineDiff> next = new ArrayList<>(inlineDiffs);
     next.add(new InlineDiff(text.length(), diff));
-    return new ChatMessage(author, text, avatarCommands, time, next);
+    return new ChatMessage(author, text, avatarCommands, time, next, attachments);
   }
 }

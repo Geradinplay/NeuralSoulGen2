@@ -1026,14 +1026,14 @@ public final class AppController implements AutoCloseable {
     String request = ChatAttachments.request(message, paths, !imagePaths.isEmpty());
     if (request.isBlank()) return;
     state.chatAttachments.clear();
-    send(request, imagePaths, cloudVision);
+    send(request, imagePaths, cloudVision, message == null ? "" : message.strip(), paths);
   }
 
   public void send(String message) {
-    send(message, java.util.List.of(), false);
+    send(message, java.util.List.of(), false, message, java.util.List.of());
   }
 
-  private void send(String message, java.util.List<java.nio.file.Path> imagePaths, boolean cloudVision) {
+  private void send(String message, java.util.List<java.nio.file.Path> imagePaths, boolean cloudVision, String displayText, java.util.List<java.nio.file.Path> attachments) {
     if (message == null || message.isBlank() || state.busy.get() || state.recording.get()) return;
     if (!state.systemRunning.get()) {
       state.status.set("Сначала запусти систему");
@@ -1049,7 +1049,7 @@ public final class AppController implements AutoCloseable {
           !state.fileRoutes(pendingMemoryProfile).isEmpty());
     }
     pipeline.setContextMessageLimit(state.memorySettings.contextMessages.get());
-    state.messages.add(new ChatMessage("Вы", message.trim()));
+    state.messages.add(ChatMessage.user(displayText, attachments));
 
     // One response bubble per request. It exists immediately and is reused for
     // Generating -> Memory Agent -> Generating -> Nina.

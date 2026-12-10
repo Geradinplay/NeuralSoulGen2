@@ -91,7 +91,9 @@ public final class ChatPage extends BorderPane {
               FlowPane tags = avatarTags(state, m);
               if (!tags.getChildren().isEmpty()) bubble.getChildren().add(tags);
             }
-            bubble.getChildren().add(body);
+            if (!userMessage || !m.text().isBlank()) bubble.getChildren().add(body);
+            if (userMessage && !m.attachments().isEmpty())
+              bubble.getChildren().add(SentAttachmentCards.create(m.attachments(), state.lightTheme.get()));
             MenuItem copyMessage = new MenuItem("Копировать сообщение (Markdown)");
             copyMessage.setOnAction(e -> SelectableTextFlow.copy(m.text()));
             NeuralContextMenu messageMenu = new NeuralContextMenu(copyMessage);
@@ -111,7 +113,8 @@ public final class ChatPage extends BorderPane {
               UiStyles.thinkingBubble(bubble);
             }
             if (userMessage) {
-              double preferred = userBubbleWidth(m.text());
+              double preferred = Math.max(userBubbleWidth(m.text()),
+                  Math.min(720, 28 + m.attachments().size() * 72.0));
               bubble.setMinWidth(0);
               bubble.setPrefWidth(preferred);
               bubble.setMaxWidth(720);
@@ -123,7 +126,7 @@ public final class ChatPage extends BorderPane {
               message.setMinWidth(0);
               message.setPrefWidth(preferred);
               message.setMaxWidth(720);
-              if (!m.text().isBlank()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")), "muted"));
+              if (m.hasVisibleContent()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")), "muted"));
               StackPane avatar = new StackPane(Ui.label("В", "card-title"));
               avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
               avatar.getStyleClass().add("chat-user-avatar");
