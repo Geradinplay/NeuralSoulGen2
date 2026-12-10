@@ -24,6 +24,7 @@ public final class Icons {
           Map.entry("memory", "M4 3 H20 V21 H4 Z M8 7 H16 M8 11 H16 M8 15 H12"),
           Map.entry("folder", "M2 5 H9 L12 8 H22 V21 H2 Z"),
           Map.entry("globe", "M12 2 A10 10 0 1 1 11.9 2 M2 12 H22 M12 2 Q4 12 12 22 Q20 12 12 2"),
+          Map.entry("vision", "M2 12 Q12 -2 22 12 Q12 26 2 12 Z M12 8 A4 4 0 1 1 11.99 8"),
           Map.entry("monitor", "M2 3 H22 V17 H2 Z M12 17 V22 M7 22 H17"),
           Map.entry("voice", "M3 9 H7 L12 4 V20 L7 15 H3 Z M16 8 Q20 12 16 16 M19 4 Q27 12 19 20"),
           Map.entry(

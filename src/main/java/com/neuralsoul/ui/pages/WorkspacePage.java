@@ -95,14 +95,6 @@ public final class WorkspacePage extends VBox {
                             + " backend.")));
       }
       case "Интернет" -> buildInternet(state, clearWebSearchHistory);
-      case "Компьютер" ->
-          getChildren()
-              .add(
-                  Ui.card(
-                      "Компьютер и экран",
-                      notice(
-                          "Захват экрана и управление компьютером не подключены. Эта сборка не"
-                              + " записывает экран и не управляет другими приложениями.")));
       default -> getChildren().add(notice("Выберите раздел в меню."));
     }
   }

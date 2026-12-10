@@ -980,6 +980,7 @@ public final class AppController implements AutoCloseable {
         memoryHub().showFileMemory();
         content.setCenter(memoryScroll);
       }
+      case "Зрение" -> content.setCenter(Ui.scroll(new VisionPage(state, () -> store.save(state))));
       case "Голос" ->
           content.setCenter(
               Ui.scroll(
@@ -1016,13 +1017,23 @@ public final class AppController implements AutoCloseable {
   private void sendChatDraft(String message) {
     if (state.busy.get() || state.recording.get() || !state.systemRunning.get() || pipeline == null) return;
     var paths = List.copyOf(state.chatAttachments);
-    String request = ChatAttachments.request(message, paths);
+    var active = runtime.active();
+    boolean vision = active != null && active.vision().enabled();
+    boolean cloudVision = vision && active.remote() != null;
+    var imagePaths = vision ? paths.stream()
+        .filter(p -> com.neuralsoul.service.http.VisionPayload.supported(p, cloudVision)).toList()
+        : java.util.List.<java.nio.file.Path>of();
+    String request = ChatAttachments.request(message, paths, !imagePaths.isEmpty());
     if (request.isBlank()) return;
     state.chatAttachments.clear();
-    send(request);
+    send(request, imagePaths, cloudVision);
   }
 
   public void send(String message) {
+    send(message, java.util.List.of(), false);
+  }
+
+  private void send(String message, java.util.List<java.nio.file.Path> imagePaths, boolean cloudVision) {
     if (message == null || message.isBlank() || state.busy.get() || state.recording.get()) return;
     if (!state.systemRunning.get()) {
       state.status.set("Сначала запусти систему");
@@ -1058,7 +1069,7 @@ public final class AppController implements AutoCloseable {
     chat.scrollToBottom();
     try {
       if (backend instanceof PipelineBackend pb)
-        complete(pb.send(message, state.selectedModel.get(), state.mode.get(), pendingMemoryProfile));
+        complete(pb.send(message, state.selectedModel.get(), state.mode.get(), pendingMemoryProfile, imagePaths, cloudVision));
       else complete(backend.send(message, state.selectedModel.get(), state.mode.get()));
     } catch (RuntimeException e) {
       state.busy.set(false);

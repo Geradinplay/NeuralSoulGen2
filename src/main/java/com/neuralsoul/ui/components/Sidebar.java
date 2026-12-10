@@ -34,7 +34,7 @@ public final class Sidebar extends VBox {
       {"Схематика", "layers"},
       {"Память", "memory"},
       {"Интернет", "globe"},
-      {"Компьютер", "monitor"},
+      {"Зрение", "vision"},
       {"Голос", "voice"},
       {"Модели", "layers"},
       {"Аватар", "spark"},

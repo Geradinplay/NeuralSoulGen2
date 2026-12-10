@@ -274,6 +274,14 @@ MEMORY RECALL TOOL:
     return submit(id -> process(id, text, model, mode, captured, speak));
   }
 
+  public CompletableFuture<GenerationResult> generate(String text, String model, String mode,
+      Profile profile, boolean speak, List<java.nio.file.Path> imagePaths, boolean cloudVision) {
+    Profile captured = profile == null ? Profile.NORMAL : profile;
+    var paths = List.copyOf(imagePaths);
+    return submit(id -> process(id, text, model, mode, captured, speak,
+        com.neuralsoul.service.http.VisionPayload.load(paths, cloudVision)));
+  }
+
   /** STT-only path used by the Voice page and hands-free listener. It never calls the LLM. */
   public CompletableFuture<String> transcribe(byte[] wav) {
     return submit(id -> {
@@ -333,6 +341,11 @@ MEMORY RECALL TOOL:
 
   private GenerationResult process(long id, String text, String model, String mode, Profile profile, boolean speak)
       throws Exception {
+    return process(id, text, model, mode, profile, speak, List.of());
+  }
+
+  private GenerationResult process(long id, String text, String model, String mode, Profile profile, boolean speak,
+      List<String> images) throws Exception {
     // The chat voice toggle controls whether this turn requests speech.
     // Enabling the TTS runtime only makes speech available; it must not override mute.
     RoutingTtsService routingTts = services.tts() instanceof RoutingTtsService routing ? routing : null;
@@ -349,14 +362,14 @@ MEMORY RECALL TOOL:
     ProfileMemoryService profiles = memory instanceof ProfileMemoryService p ? p : null;
     if (profiles != null) profiles.enter(profile);
     try {
-      return processInProfile(id, text, model, mode, profile, speakThisTurn);
+      return processInProfile(id, text, model, mode, profile, speakThisTurn, images);
     } finally {
       if (profiles != null) profiles.leave();
     }
   }
 
-  private GenerationResult processInProfile(long id, String text, String model, String mode, Profile profile, boolean speak)
-      throws Exception {
+  private GenerationResult processInProfile(long id, String text, String model, String mode, Profile profile, boolean speak,
+      List<String> images) throws Exception {
     if (text == null || text.isBlank()) throw new IllegalArgumentException("Пустое сообщение");
     AgentGraph.Snapshot graph = agentGraphs.get(profile == null ? Profile.NORMAL : profile);
     if (graph != null && !graph.nodes().containsKey(AgentGraph.mainId())) throw new AgentRouter.RouteRejected("Main LLM отключена в схематике");
@@ -365,6 +378,13 @@ MEMORY RECALL TOOL:
     ensure(services.llm());
     check(id);
     List<ConversationTurn> messages = context(id, text, mode, profile);
+    if (!images.isEmpty()) {
+      messages = new ArrayList<>(messages);
+      // context() always ends with the current user turn. Keep bytes only in this request.
+      int last = messages.size() - 1;
+      ConversationTurn user = messages.get(last);
+      messages.set(last, new ConversationTurn(user.role(), user.content(), images));
+    }
 
     // OpenCode-style development mode: one Main LLM owns the whole turn and decides
     // whether to talk or use tools. There is no intent classifier, planner approval,

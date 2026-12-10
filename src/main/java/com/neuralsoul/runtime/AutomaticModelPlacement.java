@@ -106,7 +106,23 @@ public final class AutomaticModelPlacement {
     List<String> logs = new ArrayList<>();
     for (Request request : requests) {
       long bytes = modelBytes(request.model());
-      long need = estimateGpuBytes(bytes, request.ctxSize(), request.parallel());
+      long visionReserve = 0L;
+      boolean visionOnGpu = false;
+      if (request.purpose() == Purpose.MAIN && request.model().visionEnabled.get()) {
+        VisionLaunchConfig vision = VisionLaunchConfig.local(request.model().visionModelPath.get(),
+            request.model().visionGpuOffload.get(), "GPU 0");
+        try {
+          long projectorBytes = Files.size(vision.projector());
+          visionReserve = projectorBytes + Math.max(256L * MIB, projectorBytes / 5);
+        } catch (java.io.IOException ex) { throw new IllegalStateException("Не удалось оценить размер mmproj", ex); }
+        visionOnGpu = vision.gpuOffload();
+        if (!visionOnGpu) {
+          if (visionReserve > ramBudget) throw new IllegalStateException("Недостаточно RAM для визуального энкодера");
+          ramBudget -= visionReserve;
+        }
+      }
+      long need = estimateGpuBytes(bytes, request.ctxSize(), request.parallel()) + (visionOnGpu ? visionReserve : 0L);
+      long cpuBytes = bytes + (visionOnGpu ? visionReserve : 0L);
       String fullGpu = chooseFullFitGpu(remaining, need, request.purpose() == Purpose.MAIN);
 
       Placement placement;
@@ -125,8 +141,8 @@ public final class AutomaticModelPlacement {
         String gpu = remaining.entrySet().stream().max(Map.Entry.comparingByValue())
             .map(Map.Entry::getKey).orElse(null);
         long available = gpu == null ? 0 : remaining.getOrDefault(gpu, 0L);
-        if (gpu != null && available > 256L * MIB) {
-          long estimatedRamPart = Math.max(0L, bytes - available);
+        if (gpu != null && available > 256L * MIB + (visionOnGpu ? visionReserve : 0L)) {
+          long estimatedRamPart = Math.max(0L, bytes - (available - (visionOnGpu ? visionReserve : 0L)));
           if (estimatedRamPart > ramBudget)
             throw new IllegalStateException("Недостаточно свободной RAM для частичной загрузки модели "
                 + request.model().name);
@@ -134,22 +150,24 @@ public final class AutomaticModelPlacement {
           remaining.put(gpu, 0L);
           placement = new Placement(gpu, true, false, bytes, need);
         } else if (cpuEnabled) {
-          if (bytes > ramBudget)
+          if (cpuBytes > ramBudget)
             throw new IllegalStateException("Недостаточно свободной RAM для модели " + request.model().name);
-          ramBudget -= bytes;
+          ramBudget -= cpuBytes;
           placement = new Placement("CPU", false, false, bytes, need);
         } else {
           throw new IllegalStateException("Недостаточно VRAM и CPU запрещён для модели " + request.model().name);
         }
       } else if (cpuEnabled) {
-        if (bytes > ramBudget)
+        if (cpuBytes > ramBudget)
           throw new IllegalStateException("Недостаточно свободной RAM для модели " + request.model().name);
-        ramBudget -= bytes;
+        ramBudget -= cpuBytes;
         placement = new Placement("CPU", false, false, bytes, need);
       } else {
         throw new IllegalStateException("Нет разрешённого устройства для модели " + request.model().name);
       }
 
+      if (visionReserve > 0) logs.add("Vision · " + request.model().name + " -> "
+          + (visionOnGpu && placement.gpu() ? placement.deviceId() : "CPU") + " · reserve~=" + gib(visionReserve) + " GiB");
       out.put(key(request.purpose(), request.model().fileName), placement);
       String mode = placement.swapMode() ? "SWAP/RAM"
           : placement.partialOffload() ? "VRAM+RAM partial" : placement.gpu() ? "VRAM" : "CPU/RAM";

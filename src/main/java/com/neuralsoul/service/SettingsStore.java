@@ -238,6 +238,10 @@ public final class SettingsStore {
     for (Device d : s.devices) detected.add(d.id);
 
     for (ModelAssignment m : s.models) {
+      String visionKey = modelSettingsKey(m, Profile.NORMAL) + ".vision.";
+      m.visionEnabled.set(getBoolean(visionKey + "enabled", false));
+      m.visionModelPath.set(get(visionKey + "path", ""));
+      m.visionGpuOffload.set(getBoolean(visionKey + "gpu", false));
       ModelAssignment.ProfileConfig main = loadModelProfile(s, m, Profile.NORMAL, null);
       s.setModelProfileConfig(Profile.NORMAL, m, main);
       s.profile(Profile.NORMAL).fileRouteStorage(m.fileName)
@@ -510,6 +514,10 @@ public final class SettingsStore {
 
     for (Device d : s.devices) put("device." + d.id, mainResources.devices().getOrDefault(d.id, true));
     for (ModelAssignment m : s.models) {
+      String visionKey = modelSettingsKey(m, Profile.NORMAL) + ".vision.";
+      put(visionKey + "enabled", m.visionEnabled.get());
+      put(visionKey + "path", m.visionModelPath.get());
+      put(visionKey + "gpu", m.visionGpuOffload.get());
       for (Profile profile : Profile.values()) {
         saveModelProfile(s, m, profile, s.modelProfileConfig(profile, m));
         put(modelSettingsKey(m, profile) + ".fileRouteStorage",

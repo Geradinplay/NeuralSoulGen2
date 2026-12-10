@@ -24,6 +24,12 @@ public final class PipelineBackend implements AssistantBackend {
         .thenApply(GenerationResult::answer);
   }
 
+  public CompletionStage<String> send(String message, String model, String mode, Profile profile,
+      java.util.List<java.nio.file.Path> imagePaths, boolean cloudVision) {
+    return pipeline.generate(message, model, mode, profile, speech.getAsBoolean(), imagePaths, cloudVision)
+        .thenApply(GenerationResult::answer);
+  }
+
   public GenerationPipeline pipeline() {
     return pipeline;
   }
