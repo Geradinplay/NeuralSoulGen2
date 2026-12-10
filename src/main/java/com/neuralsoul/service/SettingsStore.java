@@ -99,6 +99,12 @@ public final class SettingsStore {
     s.avatarUri.set(get("avatar.uri", "ws://localhost:8001"));
     s.avatarFps.set(getInt("avatar.fps",60)==30?30:60);
     s.avatarIdle.set(getBoolean("avatar.idle",true));
+    s.avatarLipSync.set(new com.neuralsoul.service.audio.LipSyncService.Config(
+        getBoolean("avatar.lipSync.enabled",false), getBoolean("avatar.lipSync.spectral",false),
+        get("avatar.lipSync.openParameter","MouthOpen"), get("avatar.lipSync.formParameter","VoiceFrequency"),
+        getDouble("avatar.lipSync.gain",5), getDouble("avatar.lipSync.gate",.012),
+        getDouble("avatar.lipSync.attackMs",25), getDouble("avatar.lipSync.releaseMs",90),
+        getInt("avatar.lipSync.leadMs",0)));
     var oldAnimations = new LinkedHashMap<String,String>();
     try {
       var animations = com.neuralsoul.service.http.Json.object(com.neuralsoul.service.http.Json.read(get("avatar.animations","{}")));
@@ -439,6 +445,16 @@ public final class SettingsStore {
     put("avatar.uri",s.avatarUri.get());
     put("avatar.fps",s.avatarFps.get());
     put("avatar.idle",s.avatarIdle.get());
+    var lip=s.avatarLipSync.get();
+    put("avatar.lipSync.enabled",lip.enabled());
+    put("avatar.lipSync.spectral",lip.spectral());
+    put("avatar.lipSync.openParameter",lip.openParameter());
+    put("avatar.lipSync.formParameter",lip.formParameter());
+    put("avatar.lipSync.gain",lip.gain());
+    put("avatar.lipSync.gate",lip.gate());
+    put("avatar.lipSync.attackMs",lip.attackMs());
+    put("avatar.lipSync.releaseMs",lip.releaseMs());
+    put("avatar.lipSync.leadMs",lip.leadMs());
     if(avatarLibraryWritable) try {
       com.neuralsoul.avatar.AvatarLibrary.save(configs().directory().resolve("avatar-library.json"),s.avatarAnimations,s.avatarEmotions);
       values.remove("avatar.animations");s.avatarLibraryError.set("");

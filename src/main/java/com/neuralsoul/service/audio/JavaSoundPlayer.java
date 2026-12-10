@@ -38,6 +38,9 @@ public final class JavaSoundPlayer implements AudioPlayer {
   }
   private final ConfigLocator configs;
   private final LineFactory lineFactory;
+  private final LipSyncService lipSync;
+  private final AtomicLong wavEpoch = new AtomicLong();
+  private volatile LipSyncService.Track wavLipTrack;
   private final Object sessionLock = new Object();
   private final ThreadLocal<Long> speechEpoch = new ThreadLocal<>();
   private volatile boolean running;
@@ -46,9 +49,16 @@ public final class JavaSoundPlayer implements AudioPlayer {
 
   public JavaSoundPlayer() { this(ConfigLocator.getInstance()); }
   public JavaSoundPlayer(ConfigLocator configs) { this(configs, AudioDeviceManager::sourceLine); }
+  public JavaSoundPlayer(ConfigLocator configs, LipSyncService lipSync) {
+    this(configs, AudioDeviceManager::sourceLine, lipSync);
+  }
   JavaSoundPlayer(ConfigLocator configs, LineFactory lineFactory) {
+    this(configs, lineFactory, new LipSyncService());
+  }
+  JavaSoundPlayer(ConfigLocator configs, LineFactory lineFactory, LipSyncService lipSync) {
     this.configs = configs;
     this.lineFactory = lineFactory;
+    this.lipSync = java.util.Objects.requireNonNull(lipSync);
   }
 
   @Override public void start() { running = true; }
@@ -62,6 +72,9 @@ public final class JavaSoundPlayer implements AudioPlayer {
 
   @Override public void stop() {
     running = false;
+    wavEpoch.incrementAndGet();
+    LipSyncService.Track legacyTrack = wavLipTrack;
+    if (legacyTrack != null) legacyTrack.close();
     speechEpoch.remove();
     PcmOutput old;
     synchronized (sessionLock) {
@@ -81,6 +94,9 @@ public final class JavaSoundPlayer implements AudioPlayer {
 
   /** Stop the CURRENT speech without destroying the long-lived audio device. */
   @Override public void cancelSpeech() {
+    wavEpoch.incrementAndGet();
+    LipSyncService.Track legacyTrack = wavLipTrack;
+    if (legacyTrack != null) legacyTrack.close();
     speechEpoch.remove();
     PcmOutput current = pcmOutput;
     if (current != null) current.cancelCurrent();
@@ -180,6 +196,7 @@ public final class JavaSoundPlayer implements AudioPlayer {
 
     private final AudioFormat format;
     private final SourceDataLine output;
+    private final LipSyncService.Track lipTrack;
     private final ArrayBlockingQueue<Packet> packets = new ArrayBlockingQueue<>(192);
     private final AtomicLong pendingBytes = new AtomicLong();
     private final AtomicBoolean deviceReleased = new AtomicBoolean();
@@ -216,6 +233,7 @@ public final class JavaSoundPlayer implements AudioPlayer {
         try { output.close(); } catch (RuntimeException ignored) {}
         throw failure;
       }
+      lipTrack = lipSync.attach(output, format);
       TtsTrace.log("PLAYER_DEVICE_OPEN", "sampleRate=" + rate + " channels=" + format.getChannels()
           + " bufferBytes=" + output.getBufferSize() + " selectedOutput=" + selectedOutput
           + " keepOpenAcrossReplies=true");
@@ -292,6 +310,7 @@ public final class JavaSoundPlayer implements AudioPlayer {
         pendingBytes.set(0);
         finishing = false;
         try { output.flush(); } catch (RuntimeException ignored) {}
+        lipTrack.reset();
       }
       for (Packet packet : cleared) if (packet.finished != null)
         packet.finished.completeExceptionally(new CancellationException("TTS audio cancelled"));
@@ -309,7 +328,7 @@ public final class JavaSoundPlayer implements AudioPlayer {
       int allowance = output.getBufferSize() - alignedBytes((int) format.getSampleRate(),
           format.getFrameSize(), IDLE_BUFFER_MS);
       if (output.available() >= Math.max(0, allowance)) {
-        output.write(silence, 0, silence.length);
+        lipTrack.write(silence, 0, silence.length, false);
       } else {
         Thread.sleep(4);
       }
@@ -382,7 +401,9 @@ public final class JavaSoundPlayer implements AudioPlayer {
             int writable = Math.min(AUDIO_WRITE_BLOCK, packet.audio.length - offset);
             writable -= writable % format.getFrameSize();
             if (writable == 0) throw new IOException("PCM block is not frame aligned");
-            int n = output.write(packet.audio, offset, writable);
+            int n = lipTrack.write(packet.audio, offset, writable, true,
+                () -> running && !closed && generation == packet.epoch);
+            if (generation != packet.epoch) { lipTrack.reset(); break; }
             if (n <= 0) throw new IOException("Java Sound stopped accepting PCM");
             offset += n;
             playedBytes += n;
@@ -412,6 +433,7 @@ public final class JavaSoundPlayer implements AudioPlayer {
 
     private void releaseDevice() {
       if (deviceReleased.compareAndSet(false, true)) {
+        lipTrack.close();
         try { output.stop(); output.flush(); output.close(); } catch (RuntimeException ignored) {}
       }
     }
@@ -437,6 +459,7 @@ public final class JavaSoundPlayer implements AudioPlayer {
 
   @Override public void play(byte[] wav) throws Exception {
     if (!running) throw new IllegalStateException("Audio player stopped");
+    long epoch = wavEpoch.get();
     // Legacy Coqui/OpenAI WAV playback is intentionally kept separate from streaming PCM.
     try (AudioInputStream source = AudioSystem.getAudioInputStream(new ByteArrayInputStream(wav))) {
       AudioFormat sourceFormat = source.getFormat();
@@ -459,19 +482,31 @@ public final class JavaSoundPlayer implements AudioPlayer {
       }
       SourceDataLine output = lineFactory.open(configs, playbackFormat);
       wavLine = output;
+      LipSyncService.Track track = null;
       try (AudioInputStream input = playback == source ? null : playback) {
         output.open(playbackFormat);
-        if (!running || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (!running || epoch != wavEpoch.get() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
         output.start();
+        track = lipSync.attach(output, playbackFormat);
+        wavLipTrack = track;
         byte[] buffer = new byte[4096];
         int read;
         AudioInputStream audio = playback == source ? source : playback;
         while ((read = audio.read(buffer)) != -1) {
-          if (!running || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-          output.write(buffer, 0, read);
+          int offset = 0;
+          while (offset < read) {
+            if (!running || epoch != wavEpoch.get() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            int n = track.write(buffer, offset, read - offset, true,
+                () -> running && epoch == wavEpoch.get());
+            if (!running || epoch != wavEpoch.get()) throw new InterruptedException();
+            if (n <= 0) throw new IOException("Java Sound stopped accepting WAV");
+            offset += n;
+          }
         }
-        output.drain();
+        if (epoch == wavEpoch.get()) output.drain();
       } finally {
+        if (track != null) track.close();
+        if (wavLipTrack == track) wavLipTrack = null;
         output.close();
         if (wavLine == output) wavLine = null;
       }

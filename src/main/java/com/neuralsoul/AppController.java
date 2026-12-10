@@ -116,6 +116,9 @@ public final class AppController implements AutoCloseable {
     avatarRuntime.setEmotions(state.avatarEmotions);
     avatarRuntime.setFps(state.avatarFps.get());
     avatarRuntime.setIdleEnabled(state.avatarIdle.get());
+    if (services != null) avatarRuntime.setLipSyncService(services.lipSync());
+    avatarRuntime.configureLipSync(state.avatarLipSync.get());
+    state.avatarLipSync.addListener((o,a,b)->avatarRuntime.configureLipSync(b));
     java.util.function.Supplier<com.neuralsoul.service.api.LlmService> memoryLlm = () -> {
       if (services == null) throw new IllegalStateException("LLM сервис недоступен");
       return services.llm();

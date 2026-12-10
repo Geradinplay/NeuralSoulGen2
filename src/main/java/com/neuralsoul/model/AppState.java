@@ -12,6 +12,8 @@ public final class AppState {
   public final StringProperty avatarUri = new SimpleStringProperty("ws://localhost:8001");
   public final IntegerProperty avatarFps = new SimpleIntegerProperty(60);
   public final BooleanProperty avatarIdle = new SimpleBooleanProperty(true);
+  public final ObjectProperty<com.neuralsoul.service.audio.LipSyncService.Config> avatarLipSync =
+      new SimpleObjectProperty<>(com.neuralsoul.service.audio.LipSyncService.Config.defaults());
   public final Map<String,String> avatarAnimations = new LinkedHashMap<>();
   public final ObservableMap<String,String> avatarEmotions = FXCollections.observableMap(new LinkedHashMap<>());
   public final BooleanProperty showChatAnimations = new SimpleBooleanProperty(true);

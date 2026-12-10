@@ -2,6 +2,7 @@ package com.neuralsoul.ui.pages;
 
 import com.neuralsoul.avatar.*;
 import com.neuralsoul.model.AppState;
+import com.neuralsoul.service.audio.LipSyncService;
 import com.neuralsoul.ui.components.Ui;
 import com.neuralsoul.ui.components.FormulaHighlightPane;
 import com.neuralsoul.ui.styles.UiStyles;
@@ -83,8 +84,8 @@ public final class AvatarPage extends VBox {
     StackPane tabContent=new StackPane();
     ToggleGroup tabGroup=new ToggleGroup();
     List<ToggleButton> tabButtons=new ArrayList<>();
-    List<VBox> pages=List.of(connection,emotionPage,animations,editor);
-    List<String> tabNames=List.of("Подключение","Эмоции","Анимации","Редактор");
+    List<VBox> pages=List.of(connection,emotionPage,animations,editor,lipSyncPage());
+    List<String> tabNames=List.of("Подключение","Эмоции","Анимации","Редактор","Синхронизация губ");
     for(int i=0;i<pages.size();i++){
       ToggleButton tab=new ToggleButton(tabNames.get(i));
       tab.setToggleGroup(tabGroup);tab.setUserData(pages.get(i));
@@ -118,6 +119,71 @@ public final class AvatarPage extends VBox {
     Timeline poll=new Timeline(new KeyFrame(Duration.millis(250),e->{status.setText(runtime.status());StringJoiner join=new StringJoiner("   ");runtime.latest().forEach((k,v)->join.add(k+" = "+String.format(Locale.ROOT,"%.2f",v)));values.setText(join.toString());}));poll.setCycleCount(Animation.INDEFINITE);
     sceneProperty().addListener((o,a,b)->{if(b==null){poll.stop();debounce.stop();}else poll.play();});
     updatePreview(false);status.setText(runtime.status());
+  }
+  private VBox lipSyncPage(){
+    LipSyncService.Config initial=state.avatarLipSync.get();
+    CheckBox enabled=new CheckBox("Включить синхронизацию губ");enabled.setSelected(initial.enabled());
+    ComboBox<String> mode=new ComboBox<>();mode.getItems().setAll("Громкость (RMS)","Громкость и спектр (RMS + FFT)");
+    mode.getSelectionModel().select(initial.spectral()?1:0);mode.setMaxWidth(Double.MAX_VALUE);
+    ComboBox<String> openId=new ComboBox<>();openId.setEditable(true);openId.getItems().setAll("MouthOpen","VoiceVolume","VoiceVolumePlusMouthOpen","ParamMouthOpen");openId.setValue(initial.openParameter());openId.setMaxWidth(Double.MAX_VALUE);
+    ComboBox<String> formId=new ComboBox<>();formId.setEditable(true);formId.getItems().setAll("VoiceFrequency","VoiceFrequencyPlusMouthSmile","MouthSmile");formId.setValue(initial.formParameter());formId.setMaxWidth(Double.MAX_VALUE);
+    Slider gain=lipSlider(.5,20,initial.gain()), gate=lipSlider(0,.2,initial.gate()), attack=lipSlider(0,250,initial.attackMs()), release=lipSlider(0,500,initial.releaseMs()), lead=lipSlider(-200,200,initial.leadMs());
+    Label warning=hint("");warning.visibleProperty().bind(warning.textProperty().isNotEmpty());warning.managedProperty().bind(warning.visibleProperty());
+    Runnable update=()->{
+      boolean spectral=mode.getSelectionModel().getSelectedIndex()==1;
+      String open=Objects.toString(openId.getValue(), "").strip(), form=Objects.toString(formId.getValue(), "").strip();
+      if(open.isBlank())open="MouthOpen";if(form.isBlank())form="VoiceFrequency";
+      warning.setText(spectral&&open.equals(form)?"Параметры открытия и формы должны различаться. Анализ формы отключён.":"");
+      var cfg=new LipSyncService.Config(enabled.isSelected(),spectral,open,form,gain.getValue(),gate.getValue(),attack.getValue(),release.getValue(),(int)Math.round(lead.getValue()));
+      state.avatarLipSync.set(cfg);
+    };
+    Runnable apply=()->{update.run();save.run();};
+    enabled.setOnAction(e->apply.run());mode.setOnAction(e->apply.run());
+    openId.valueProperty().addListener((o,a,b)->apply.run());formId.valueProperty().addListener((o,a,b)->apply.run());
+    openId.getEditor().focusedProperty().addListener((o,a,b)->{if(!b)openId.setValue(openId.getEditor().getText().strip());});
+    formId.getEditor().focusedProperty().addListener((o,a,b)->{if(!b)formId.setValue(formId.getEditor().getText().strip());});
+    for(Slider slider:List.of(gain,gate,attack,release,lead)){
+      slider.valueProperty().addListener((o,a,b)->{update.run();if(!slider.isValueChanging())save.run();});
+      slider.valueChangingProperty().addListener((o,a,b)->{if(!b)save.run();});
+    }
+    VBox parameters=Ui.card("Параметры VTube Studio",Ui.label("Открытие рта — входной параметр VTS","tiny"),openId,
+      hint("MouthOpen — стандартный вход VTS. ParamMouthOpen — пользовательский параметр, уже создаваемый NeuralSoul. Выберите тот, который связан с ртом в настройках вашей модели."),
+      Ui.label("Форма рта — входной параметр VTS","tiny"),formId,
+      hint("Для режима FFT привяжите VoiceFrequency (0–1) к форме рта Live2D. Это приближённая спектральная форма, не распознавание фонем."),warning);
+    // Form mapping is also used by the manual preview in RMS mode.
+    VBox controls=Ui.card("Чувствительность и синхронизация",lipSliderRow("Усиление",gain,"%.1f×"),lipSliderRow("Порог тишины (RMS)",gate,"%.3f"),lipSliderRow("Открытие (атака)",attack,"%.0f мс"),lipSliderRow("Закрытие (затухание)",release,"%.0f мс"),lipSliderRow("Опережение / задержка",lead,"%+.0f мс"),hint("Положительное значение — рот опережает звук. Отрицательное — запаздывает. Ноль использует позицию воспроизведения звукового устройства."));
+    ProgressBar mouth=new ProgressBar(0), shape=new ProgressBar(.5);mouth.setMaxWidth(Double.MAX_VALUE);shape.setMaxWidth(Double.MAX_VALUE);
+    Label level=hint("Открытие 0.00 · форма 0.50 · RMS 0.000");
+    CheckBox manual=new CheckBox("Ручная проверка параметров");
+    Slider previewOpen=lipSlider(0,1,0), previewForm=lipSlider(0,1,.5);
+    previewOpen.setBlockIncrement(.05);previewForm.setBlockIncrement(.05);
+    previewOpen.disableProperty().bind(manual.selectedProperty().not());
+    previewForm.disableProperty().bind(manual.selectedProperty().not());
+    Runnable sendPreview=()->{if(manual.isSelected())runtime.previewLipSync(previewOpen.getValue(),previewForm.getValue());};
+    manual.setOnAction(e->{if(manual.isSelected()){apply.run();sendPreview.run();}else runtime.stopLipSyncTest();});
+    previewOpen.valueProperty().addListener((o,a,b)->sendPreview.run());
+    previewForm.valueProperty().addListener((o,a,b)->sendPreview.run());
+    Button neutral=Ui.button("Нейтральное положение","refresh",()->{previewOpen.setValue(0);previewForm.setValue(.5);sendPreview.run();});
+    neutral.disableProperty().bind(manual.selectedProperty().not());
+    Button test=Ui.button("Проверить движение рта","play",()->{manual.setSelected(false);apply.run();runtime.testLipSync();});
+    test.disableProperty().bind(enabled.selectedProperty().not());
+    Button stop=Ui.button("Остановить проверку","stop",()->{manual.setSelected(false);runtime.stopLipSyncTest();});
+    Button reset=Ui.link("По умолчанию",()->{
+      var defaults=LipSyncService.Config.defaults();
+      mode.getSelectionModel().select(defaults.spectral()?1:0);openId.setValue(defaults.openParameter());formId.setValue(defaults.formParameter());
+      gain.setValue(defaults.gain());gate.setValue(defaults.gate());attack.setValue(defaults.attackMs());release.setValue(defaults.releaseMs());lead.setValue(defaults.leadMs());apply.run();
+    });
+    Timeline monitor=new Timeline(new KeyFrame(Duration.millis(50),e->{if(manual.isSelected()&&!runtime.manualLipSyncPreviewActive())manual.setSelected(false);var f=runtime.lipSyncFrame();mouth.setProgress(f.open());shape.setProgress(f.form());level.setText(String.format(Locale.ROOT,"Открытие %.2f · форма %.2f · RMS %.3f",f.open(),f.form(),f.rms()));}));monitor.setCycleCount(Animation.INDEFINITE);
+    VBox preview=Ui.card("Предварительный просмотр",Ui.label("Открытие рта","tiny"),mouth,Ui.label("Форма рта","tiny"),shape,level,manual,lipSliderRow("Открытие рта (ручное)",previewOpen,"%.2f"),lipSliderRow("Форма рта (ручная)",previewForm,"%.2f"),neutral,hint("Ползунки независимо управляют выбранными входами VTS, даже без TTS и FFT. Для проверки формы приоткройте рот и оставьте открытие фиксированным."),Ui.row(test,stop),hint("Для движения модели нужно подключение VTube Studio."));
+    VBox page=new VBox(14,Ui.card("Синхронизация губ (Lip Sync)",enabled,hint("Анализ PCM-аудио от TTS на CPU. Не требует микрофона, виртуального аудиокабеля или дополнительной нейросети."),Ui.label("Режим анализа","tiny"),mode),parameters,controls,preview,Ui.row(Ui.spacer(),reset));
+    page.sceneProperty().addListener((o,a,b)->{if(b==null){monitor.stop();manual.setSelected(false);runtime.stopLipSyncTest();}else monitor.play();});
+    return page;
+  }
+  private static Slider lipSlider(double min,double max,double value){Slider s=new Slider(min,max,value);s.setMaxWidth(Double.MAX_VALUE);s.setBlockIncrement((max-min)/50);return s;}
+  private static VBox lipSliderRow(String title,Slider slider,String format){
+    Label value=Ui.label(String.format(Locale.ROOT,format,slider.getValue()),"tiny");
+    slider.valueProperty().addListener((o,a,b)->value.setText(String.format(Locale.ROOT,format,b.doubleValue())));
+    return new VBox(4,Ui.row(Ui.label(title,"body"),Ui.spacer(),value),slider);
   }
   private void refreshPromptInstruction(){
     runtime.setEmotions(state.avatarEmotions);

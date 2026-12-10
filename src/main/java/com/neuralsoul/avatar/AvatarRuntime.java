@@ -1,6 +1,7 @@
 package com.neuralsoul.avatar;
 
 import com.neuralsoul.avatar.animations.generators.VTSIdleGenerator;
+import com.neuralsoul.service.audio.LipSyncService;
 import com.neuralsoul.avatar.animations.customeAnimations.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -11,6 +12,16 @@ public final class AvatarRuntime implements AutoCloseable {
   private final AvatarClient client=new AvatarClient();
   private final VTSIdleGenerator idle=new VTSIdleGenerator(client);
   private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"avatar-loop");t.setDaemon(true);return t;});
+  private volatile LipSyncService lipSync = new LipSyncService();
+  private LipSyncService.Config previousLipConfig = LipSyncService.Config.defaults();
+  private boolean previousLipForm, previousLipOpen;
+  public void setLipSyncService(LipSyncService service) { lipSync = Objects.requireNonNull(service); }
+  public void configureLipSync(LipSyncService.Config config) { lipSync.configure(config); }
+  public LipSyncService.Frame lipSyncFrame() { return lipSync.latest(); }
+  public void testLipSync() { lipSync.test(); }
+  public void stopLipSyncTest() { lipSync.stopTest(); }
+  public void previewLipSync(double open, double form) { lipSync.preview(open, form); }
+  public boolean manualLipSyncPreviewActive() { return lipSync.manualPreviewActive(); }
   private volatile int fps=60;
   private volatile boolean idleEnabled=true;
   private volatile String error="";
@@ -62,7 +73,7 @@ public final class AvatarRuntime implements AutoCloseable {
   public Map<String,Double> latest(){return latest;}
   public String status(){return error.isEmpty()?client.status():error;}
   public synchronized void connect(String uri){error="";client.connect(uri);}
-  public synchronized void disconnect(){stop();client.close();blended.clear();}
+  public synchronized void disconnect(){stop();client.close();blended.clear();previousLipConfig=LipSyncService.Config.defaults();previousLipForm=false;previousLipOpen=false;}
   public synchronized void play(FormulaAnimation animation,double seconds,boolean repeat){
     if(!Double.isFinite(seconds)||seconds<=0)throw new IllegalArgumentException("Длительность должна быть больше 0");
     idle.clearOverlays(); overlayFormula=null; formula=animation;duration=seconds;loop=repeat;started=System.nanoTime();previousFormulaFrame=started;error="";
@@ -81,7 +92,7 @@ public final class AvatarRuntime implements AutoCloseable {
       if(animation!=null&&!animation.isBlank())playBuiltIn(animation);
     }
   }
-  public synchronized void stop(){formula=null;overlayFormula=null;idle.clearOverlays();if(expression!=null)client.sendExpression(expression,false);expression=null;client.sendExpression("drop",true);}
+  public synchronized void stop(){lipSync.stopTest();formula=null;overlayFormula=null;idle.clearOverlays();if(expression!=null)client.sendExpression(expression,false);expression=null;client.sendExpression("drop",true);}
   private void tickSafe(){
     long began=System.nanoTime();
     try{tick();}catch(RuntimeException e){synchronized(this){formula=null;overlayFormula=null;error="Ошибка анимации: "+e.getMessage();}}
@@ -95,6 +106,10 @@ public final class AvatarRuntime implements AutoCloseable {
   }
   private synchronized void tick(){
     long now=System.nanoTime();double dt=lastTick==0?0:Math.min(.1,(now-lastTick)/1e9);lastTick=now;
+    LipSyncService lip = lipSync;
+    LipSyncService.Frame lipFrame;
+    boolean manual;
+    synchronized(lip) { lipFrame = lip.sample(now); manual = lip.manualPreviewActive(); }
     if(!client.ready()&&formula==null&&overlayFormula==null){accumulator=0;return;}
     if(expression!=null&&now>=expressionEnd){client.sendExpression(expression,false);expression=null;}
     accumulator+=dt;
@@ -108,7 +123,20 @@ public final class AvatarRuntime implements AutoCloseable {
     for(String key:blended.keySet())values.putIfAbsent(key,0.0);
     double alpha=1-Math.pow(.7,60.0/fps);
     values.replaceAll((k,v)->blended.getOrDefault(k,0.0)+(v-blended.getOrDefault(k,0.0))*alpha);
-    blended.clear();blended.putAll(values);latest=Map.copyOf(values);client.sendWeights(values);
+    blended.clear();blended.putAll(values);
+    // Merge after procedural smoothing. Speech has its own attack/release envelope;
+    // never add its transient keys to the animation's persistent neutralization map.
+    LipSyncService.Config c=lip.config();
+    boolean driveOpen=c.enabled()||manual;
+    if(previousLipOpen&&(!driveOpen||!previousLipConfig.openParameter().equals(c.openParameter())))
+      values.putIfAbsent(previousLipConfig.openParameter(),0.0);
+    boolean driveForm=!c.openParameter().equals(c.formParameter())&&(manual||(c.enabled()&&c.spectral()&&lipFrame.open()>.01));
+    if(previousLipForm&&(!driveForm||!previousLipConfig.formParameter().equals(c.formParameter())))
+      values.putIfAbsent(previousLipConfig.formParameter(),.5);
+    if(driveOpen) values.put(c.openParameter(),lipFrame.open());
+    if(driveForm) values.put(c.formParameter(),lipFrame.form());
+    previousLipConfig=c;previousLipForm=driveForm;previousLipOpen=driveOpen;
+    latest=Map.copyOf(values);client.sendWeights(values);
   }
   @Override public synchronized void close(){stop();worker.shutdownNow();client.close();}
 }

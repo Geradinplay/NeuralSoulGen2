@@ -25,6 +25,8 @@ public final class ServiceLocator implements AutoCloseable {
   private volatile SttService stt;
   private volatile TtsService tts;
   private volatile AudioPlayer player;
+  private final LipSyncService lipSync = new LipSyncService();
+  public LipSyncService lipSync() { return lipSync; }
   private volatile AudioRecorder recorder;
   private volatile boolean initialized;
   private volatile Supplier<List<TtsDevice>> ttsDevices = List::of;
@@ -62,7 +64,7 @@ public final class ServiceLocator implements AutoCloseable {
     tts = new RoutingTtsService(
         new HttpTtsService(configs::tts, http),
         new Zonos3TtsService(ttsStore, ttsDevices), ttsStore);
-    player = new JavaSoundPlayer(configs);
+    player = new JavaSoundPlayer(configs, lipSync);
     recorder = new JavaSoundRecorder(() -> configs.pipeline().microphoneSeconds(), configs);
 
     initialized = true;
