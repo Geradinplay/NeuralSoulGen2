@@ -4,6 +4,11 @@ import com.neuralsoul.model.*;
 import com.neuralsoul.ui.components.Icons;
 import com.neuralsoul.ui.components.Ui;
 import javafx.geometry.Insets;
+import javafx.concurrent.Task;
+import javafx.stage.Modality;
+import javafx.stage.Stage;
+import javafx.scene.Scene;
+import com.neuralsoul.runtime.VisionProjectorImport;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.FileChooser;
@@ -98,9 +103,18 @@ public final class VisionPage extends VBox {
         device.getSelectionModel().select(m.visionGpuOffload.get() ? 1 : 0);
         device.setOnAction(e -> { m.visionGpuOffload.set(device.getSelectionModel().getSelectedIndex() == 1); changed(); });
         editor.getChildren().addAll(Ui.label("Визуальный энкодер (GGUF)", "muted"), Ui.row(path, browse, clear),
-            notice("Рекомендуемый каталог: model/vision. Файл не копируется, сохраняется только его путь."),
+            notice("Энкодер копируется в папку vision рядом с весами этой модели. Исходный файл сохраняется."),
             Ui.label("Устройство обработки изображений", "muted"), device,
             notice("GPU использует размещение Main LLM. При запуске Main LLM только на CPU энкодер также работает на CPU."));
+        if (!m.visionModelPath.get().isBlank()) {
+          try {
+            Path existing = Path.of(m.visionModelPath.get()).toAbsolutePath().normalize();
+            Path destination = VisionProjectorImport.directory(Path.of(""), m.fileName);
+            if (Files.isRegularFile(existing) && !destination.equals(existing.getParent())) {
+              editor.getChildren().add(Ui.button("Импортировать текущий файл", "folder", () -> importProjector(m, existing)));
+            }
+          } catch (RuntimeException ignored) {}
+        }
         try {
           if (!m.visionModelPath.get().isBlank()) {
             Path p = Path.of(m.visionModelPath.get());
@@ -141,23 +155,54 @@ public final class VisionPage extends VBox {
     chooser.setTitle("Выберите совместимый визуальный энкодер");
     chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("GGUF", "*.gguf"));
     try {
-      Path dir = m.visionModelPath.get().isBlank() ? Path.of("model", "vision") : Path.of(m.visionModelPath.get()).getParent();
+      Path dir = m.visionModelPath.get().isBlank() ? VisionProjectorImport.directory(Path.of(""), m.fileName).getParent() : Path.of(m.visionModelPath.get()).toAbsolutePath().getParent();
       if (dir != null && Files.isDirectory(dir)) chooser.setInitialDirectory(dir.toFile());
     } catch (RuntimeException ignored) {}
     var file = chooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
     if (file == null) return;
-    try {
-      var cfg = com.neuralsoul.runtime.VisionLaunchConfig.local(file.getAbsolutePath(), false, "CPU");
-      Path modelFile = Path.of("model").resolve(m.fileName).toAbsolutePath().normalize();
-      if (Files.isSameFile(modelFile, cfg.projector())) throw new IllegalArgumentException("Нельзя использовать саму LLM вместо mmproj");
-      m.visionModelPath.set(cfg.projector().toString());
+    importProjector(m, file.toPath());
+  }
+
+  private void importProjector(ModelAssignment m, Path selected) {
+    if (state.systemRunning.get() || state.systemStarting.get()) return;
+    Task<String> task = new Task<>() {
+      @Override protected String call() throws Exception {
+        updateProgress(-1, 1);
+        return VisionProjectorImport.importFile(Path.of(""), m.fileName, selected,
+            value -> updateProgress(value, 1));
+      }
+    };
+    Stage dialog = new Stage();
+    dialog.initModality(Modality.APPLICATION_MODAL);
+    if (getScene() != null) dialog.initOwner(getScene().getWindow());
+    dialog.setTitle("Импорт модуля зрения");
+    ProgressBar progress = new ProgressBar();
+    progress.setMaxWidth(Double.MAX_VALUE);
+    progress.progressProperty().bind(task.progressProperty());
+    VBox body = new VBox(12, notice("Копирование и проверка целостности mmproj…"),
+        notice(selected.getFileName().toString()), progress);
+    body.setPadding(new Insets(20));
+    Scene scene = new Scene(body, 460, 150);
+    if (getScene() != null) scene.getStylesheets().setAll(getScene().getStylesheets());
+    dialog.setScene(scene);
+    dialog.setOnCloseRequest(e -> { if (!task.isDone()) e.consume(); });
+    task.setOnSucceeded(e -> {
+      dialog.close();
+      m.visionModelPath.set(task.getValue());
       changed();
-    } catch (Exception ex) {
-      Alert error = new Alert(Alert.AlertType.ERROR, Objects.toString(ex.getMessage(), "Некорректный GGUF"));
-      error.setHeaderText("Не удалось выбрать визуальный энкодер");
+    });
+    task.setOnFailed(e -> {
+      dialog.close();
+      Throwable ex = task.getException();
+      Alert error = new Alert(Alert.AlertType.ERROR, Objects.toString(ex.getMessage(), "Ошибка импорта"));
+      error.setHeaderText("Не удалось импортировать визуальный энкодер");
       if (getScene() != null) error.initOwner(getScene().getWindow());
       error.showAndWait();
-    }
+    });
+    Thread worker = new Thread(task, "vision-projector-import");
+    worker.setDaemon(true);
+    dialog.show();
+    worker.start();
   }
   private static Label notice(String text) {
     Label label = Ui.label(text, "muted");
