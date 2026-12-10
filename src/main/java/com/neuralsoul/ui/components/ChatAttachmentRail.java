@@ -4,6 +4,14 @@ import com.neuralsoul.model.AppState;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.Map;
+import javafx.animation.FadeTransition;
+import javafx.animation.TranslateTransition;
+import javafx.animation.ParallelTransition;
+import javafx.animation.Interpolator;
+import javafx.util.Duration;
 import javafx.beans.binding.Bindings;
 import javafx.collections.ListChangeListener;
 import javafx.geometry.Insets;
@@ -24,6 +32,9 @@ public final class ChatAttachmentRail extends VBox {
   private final Button toggle = new Button();
   private final AppState state;
   private boolean expanded = true;
+  private ParallelTransition panelTransition;
+  private Boolean pendingExpanded;
+  private final Map<Path, Region> tiles = new LinkedHashMap<>();
 
   public ChatAttachmentRail(AppState state, Region available) {
     super(6);
@@ -55,15 +66,57 @@ public final class ChatAttachmentRail extends VBox {
       }
     });
     toggle.setMinHeight(TOGGLE_HEIGHT); toggle.setPrefHeight(TOGGLE_HEIGHT); toggle.setMaxHeight(TOGGLE_HEIGHT);
-    toggle.setOnAction(e -> { expanded = !expanded; refreshVisibility(); });
+    toggle.setOnAction(e -> animatePanelToggle());
     getChildren().addAll(toggle, scroll);
     state.chatAttachments.addListener((ListChangeListener<Path>) c -> {
       boolean added = false; while (c.next()) if (c.wasAdded()) added = true;
+      finishPanelTransition();
       if (added) expanded = true;
-      rebuild();
+      rebuild(added, false);
     });
-    state.lightTheme.addListener((o,a,b) -> rebuild());
-    rebuild();
+    state.lightTheme.addListener((o,a,b) -> { finishPanelTransition(); rebuild(false, true); });
+    rebuild(false, false);
+  }
+
+  /** Fade/slide out before changing the anchor, then reveal the new panel state. */
+  private void animatePanelToggle() {
+    if (panelTransition != null || state.chatAttachments.isEmpty()) return;
+    pendingExpanded = !expanded;
+    panelTransition = panelMotion(105, getOpacity(), 0, getTranslateX(), 12,
+        Interpolator.EASE_IN);
+    panelTransition.setOnFinished(e -> {
+      expanded = pendingExpanded;
+      refreshVisibility();
+      panelTransition = panelMotion(220, 0, 1, 12, 0, Interpolator.EASE_OUT);
+      panelTransition.setOnFinished(done -> finishPanelTransition());
+      panelTransition.play();
+    });
+    panelTransition.play();
+  }
+
+  private ParallelTransition panelMotion(double millis, double fromOpacity,
+      double toOpacity, double fromX, double toX, Interpolator easing) {
+    Duration duration = Duration.millis(millis);
+    FadeTransition fade = new FadeTransition(duration, this);
+    fade.setFromValue(fromOpacity); fade.setToValue(toOpacity);
+    fade.setInterpolator(easing);
+    TranslateTransition slide = new TranslateTransition(duration, this);
+    slide.setFromX(fromX); slide.setToX(toX);
+    slide.setInterpolator(easing);
+    return new ParallelTransition(fade, slide);
+  }
+
+  /** Settle interrupted transitions before changing the attachment list or theme. */
+  private void finishPanelTransition() {
+    if (panelTransition == null) return;
+    panelTransition.setOnFinished(null);
+    panelTransition.stop();
+    panelTransition = null;
+    if (pendingExpanded != null) expanded = pendingExpanded;
+    pendingExpanded = null;
+    setOpacity(1);
+    setTranslateX(0);
+    refreshVisibility();
   }
 
   private void refreshVisibility() {
@@ -78,12 +131,52 @@ public final class ChatAttachmentRail extends VBox {
     toggle.setTooltip(new Tooltip(expanded ? "Свернуть вложения" : "Развернуть вложения"));
   }
 
-  private void rebuild() {
+  private void rebuild(boolean animateNew, boolean restyle) {
     double position = scroll.getVvalue();
-    cards.getChildren().clear();
-    for (Path path : state.chatAttachments) cards.getChildren().add(card(path));
+    Map<Path, Region> next = new LinkedHashMap<>();
+    ArrayList<Region> entering = new ArrayList<>();
+    for (Path path : state.chatAttachments) {
+      if (next.containsKey(path)) continue;
+      Region previous = tiles.get(path);
+      Region tile = previous == null || restyle ? card(path) : previous;
+      next.put(path, tile);
+      if (animateNew && previous == null) {
+        tile.setOpacity(0);
+        tile.setTranslateX(8);
+        entering.add(tile);
+      }
+    }
+    // Keep existing nodes and their running animations whenever possible.
+    cards.getChildren().removeIf(node -> !next.containsValue(node));
+    int index = 0;
+    for (Region tile : next.values()) {
+      int current = cards.getChildren().indexOf(tile);
+      if (current != index) {
+        if (current >= 0) cards.getChildren().remove(current);
+        cards.getChildren().add(index, tile);
+      }
+      index++;
+    }
+    tiles.clear();
+    tiles.putAll(next);
     refreshVisibility();
     scroll.setVvalue(position);
+    for (int i = 0; i < entering.size(); i++) animateEntry(entering.get(i), i);
+  }
+
+  private static void animateEntry(Region tile, int index) {
+    Duration duration = Duration.millis(220);
+    FadeTransition fade = new FadeTransition(duration, tile);
+    fade.setFromValue(0);
+    fade.setToValue(1);
+    fade.setInterpolator(Interpolator.EASE_OUT);
+    TranslateTransition slide = new TranslateTransition(duration, tile);
+    slide.setFromX(8);
+    slide.setToX(0);
+    slide.setInterpolator(Interpolator.EASE_OUT);
+    ParallelTransition animation = new ParallelTransition(fade, slide);
+    animation.setDelay(Duration.millis(Math.min(index, 5) * 35));
+    animation.play();
   }
 
   private record FileIcon(String path, String dark, String light) {}
