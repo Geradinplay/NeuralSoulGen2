@@ -12,6 +12,10 @@ public final class ModelAssignment {
   /** True only for GGUF files physically discovered under model/web_search. */
   public final boolean webSearchOnly;
   public final OpenAiConnection openAi;
+  // Vision belongs to the physical model, not to a profile or role.
+  public final BooleanProperty visionEnabled = new SimpleBooleanProperty(false);
+  public final StringProperty visionModelPath = new SimpleStringProperty("");
+  public final BooleanProperty visionGpuOffload = new SimpleBooleanProperty(false);
   public final StringProperty remoteModelId = new SimpleStringProperty("");
   public boolean cloudModel() { return openAi != null; }
   public String displayName() { return displayName(remoteModelId.get()); }

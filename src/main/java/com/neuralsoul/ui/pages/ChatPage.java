@@ -24,14 +24,6 @@ import java.time.format.DateTimeFormatter;
 import javafx.collections.MapChangeListener;
 
 public final class ChatPage extends BorderPane {
-  private static final Pattern MARKDOWN_H3 = Pattern.compile("(?m)^\\s*###\\s+(.+?)\\s*$");
-  private static final Pattern MARKDOWN_BOLD = Pattern.compile("\\*\\*([^\\r\\n*](?:[^\\r\\n]*?[^\\r\\n*])?)\\*\\*");
-  private static final Pattern MARKDOWN_INLINE = Pattern.compile(
-      MARKDOWN_BOLD.pattern() + "|(?<!`)`([^`\\r\\n]+)`(?!`)");
-  private static final Pattern CODE_BLOCK = Pattern.compile(
-      "(?s)```\\s*([\\w.+#-]*)\\s*\\n?(.*?)```|<code(?:\\s+(?:lang|language)=\\\"?([\\w.+#-]+)\\\"?)?>(.*?)</code>",
-      Pattern.CASE_INSENSITIVE);
-
   private final VBox conversation = new VBox(10);
   private final ScrollPane scroll;
   private final ChatDropOverlay dropOverlay;
@@ -99,7 +91,15 @@ public final class ChatPage extends BorderPane {
               FlowPane tags = avatarTags(state, m);
               if (!tags.getChildren().isEmpty()) bubble.getChildren().add(tags);
             }
-            bubble.getChildren().add(body);
+            if (!userMessage || !m.text().isBlank()) bubble.getChildren().add(body);
+            if (userMessage && !m.attachments().isEmpty())
+              bubble.getChildren().add(SentAttachmentCards.create(m.attachments(), state.lightTheme.get()));
+            MenuItem copyMessage = new MenuItem("Копировать сообщение (Markdown)");
+            copyMessage.setOnAction(e -> SelectableTextFlow.copy(m.text()));
+            NeuralContextMenu messageMenu = new NeuralContextMenu(copyMessage);
+            bubble.setOnContextMenuRequested(e -> {
+              messageMenu.show(bubble,e.getScreenX(),e.getScreenY()); e.consume();
+            });
             for (ChatMessage change : diffLayout.attachments().getOrDefault(messageIndex, List.of())) {
               VBox inlineDiff = new VBox(6, Ui.label("File Diff", "card-title"), diffBlock(change.text()));
               inlineDiff.setMinWidth(0);
@@ -113,7 +113,8 @@ public final class ChatPage extends BorderPane {
               UiStyles.thinkingBubble(bubble);
             }
             if (userMessage) {
-              double preferred = userBubbleWidth(m.text());
+              double preferred = Math.max(userBubbleWidth(m.text()),
+                  Math.min(720, 28 + m.attachments().size() * 72.0));
               bubble.setMinWidth(0);
               bubble.setPrefWidth(preferred);
               bubble.setMaxWidth(720);
@@ -125,7 +126,7 @@ public final class ChatPage extends BorderPane {
               message.setMinWidth(0);
               message.setPrefWidth(preferred);
               message.setMaxWidth(720);
-              if (!m.text().isBlank()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")), "muted"));
+              if (m.hasVisibleContent()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")), "muted"));
               StackPane avatar = new StackPane(Ui.label("В", "card-title"));
               avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
               avatar.getStyleClass().add("chat-user-avatar");
@@ -139,7 +140,7 @@ public final class ChatPage extends BorderPane {
               avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
               avatar.setStyle("-fx-background-color:#293044;-fx-background-radius:10;");
               VBox message = new VBox(5, Ui.label(author,"card-title"), bubble);
-              if (m.hasVisibleContent()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")),"muted"));
+              if (m.hasVisibleContent()) message.getChildren().add(messageFooter(m));
               message.setMinWidth(0);
               HBox.setHgrow(message, Priority.ALWAYS);
               HBox row = new HBox(10,avatar,message);
@@ -411,6 +412,17 @@ public final class ChatPage extends BorderPane {
     return box;
   }
 
+  private static Node messageFooter(ChatMessage message) {
+    Button copy = new Button("", Icons.of("copy"));
+    copy.setTooltip(new Tooltip("Копировать всё сообщение (Markdown)"));
+    copy.setAccessibleText("Копировать сообщение");
+    copy.setStyle("-fx-background-color:transparent;-fx-border-color:transparent;-fx-padding:2 5;-fx-cursor:hand;");
+    copy.setOnAction(e -> SelectableTextFlow.copy(message.text()));
+    HBox footer = new HBox(8, Ui.label(message.time().format(DateTimeFormatter.ofPattern("HH:mm")),"muted"), copy);
+    footer.setAlignment(Pos.CENTER_LEFT);
+    return footer;
+  }
+
   /** Text and actual file changes share the same message bubble in chronological order. */
   private static Node renderReplyTimeline(ChatMessage message, boolean thinking) {
     if (message.inlineDiffs().isEmpty()) return renderMessage(message.text(), thinking);
@@ -465,259 +477,10 @@ public final class ChatPage extends BorderPane {
     return "code";
   }
 
-  /**
-   * Renders fenced Markdown code (```java ... ```) and <code>...</code> as a real
-   * code panel. Everything else is a read-only TextArea so chat text can be selected
-   * with the mouse and copied with Ctrl+C.
-   */
+  /** Parse complete Markdown blocks, including the currently streamed tail. */
   private static Node renderMessage(String value, boolean thinking) {
-    String text = value == null ? "" : value;
-    Matcher matcher = CODE_BLOCK.matcher(text);
-    VBox parts = new VBox(4);
-    int from = 0;
-    boolean found = false;
-    while (matcher.find()) {
-      found = true;
-      if (matcher.start() > from) {
-        String plain = text.substring(from, matcher.start()).replaceFirst("\\s+$", "");
-        if (!plain.isEmpty()) parts.getChildren().add(markdownText(plain, thinking));
-      }
-      String language = matcher.group(1) != null ? matcher.group(1) : matcher.group(3);
-      String code = matcher.group(2) != null ? matcher.group(2) : matcher.group(4);
-      parts.getChildren().add(codeBlock(language, code));
-      from = matcher.end();
-    }
-    if (!found) return markdownText(text, thinking);
-    if (from < text.length()) {
-      String tail = text.substring(from).replaceFirst("^\\s+", "");
-      if (!tail.isEmpty()) parts.getChildren().add(markdownText(tail, thinking));
-    }
-    parts.setFillWidth(true);
-    return parts;
-  }
-
-
-  /** Renders Markdown level-3 headings as a slightly larger bold line. */
-  private static Node markdownText(String text, boolean thinking) {
-    Node tables = markdownTables(text, thinking);
-    if (tables != null) return tables;
-    return headingMarkdown(text, thinking);
-  }
-
-  /** Converts complete GitHub-style pipe tables while leaving partial streamed tables as text. */
-  private static Node markdownTables(String value, boolean thinking) {
-    String text = value == null ? "" : value.replace("\r\n", "\n").replace('\r', '\n');
-    String[] lines = text.split("\n", -1);
-    VBox blocks = new VBox(6);
-    blocks.setFillWidth(true);
-    StringBuilder plain = new StringBuilder();
-    boolean found = false;
-
-    for (int i = 0; i < lines.length;) {
-      List<String> header = splitTableRow(lines[i]);
-      List<String> separator = i + 1 < lines.length ? splitTableRow(lines[i + 1]) : List.of();
-      if (!header.isEmpty() && header.size() == separator.size() && isTableSeparator(separator)) {
-        found = true;
-        flushMarkdownPlain(blocks, plain, thinking);
-        List<List<String>> rows = new ArrayList<>();
-        i += 2;
-        while (i < lines.length) {
-          if (lines[i].isBlank()) break;
-          List<String> row = splitTableRow(lines[i]);
-          if (row.isEmpty()) break;
-          while (row.size() < header.size()) row.add("");
-          if (row.size() > header.size()) row = new ArrayList<>(row.subList(0, header.size()));
-          rows.add(row);
-          i++;
-        }
-        blocks.getChildren().add(markdownTable(header, rows));
-        if (i < lines.length && lines[i].isBlank()) i++;
-        continue;
-      }
-      if (!plain.isEmpty()) plain.append('\n');
-      plain.append(lines[i]);
-      i++;
-    }
-    if (!found) return null;
-    flushMarkdownPlain(blocks, plain, thinking);
-    return blocks;
-  }
-
-  private static void flushMarkdownPlain(VBox blocks, StringBuilder plain, boolean thinking) {
-    String value = plain.toString().strip();
-    plain.setLength(0);
-    if (!value.isEmpty()) blocks.getChildren().add(headingMarkdown(value, thinking));
-  }
-
-  private static List<String> splitTableRow(String source) {
-    if (source == null) return List.of();
-    String line = source.strip();
-    if (!line.contains("|")) return List.of();
-    if (line.startsWith("|")) line = line.substring(1);
-    if (line.endsWith("|") && !line.endsWith("\\|")) line = line.substring(0, line.length() - 1);
-    List<String> cells = new ArrayList<>();
-    StringBuilder cell = new StringBuilder();
-    boolean escaped = false;
-    for (int i = 0; i < line.length(); i++) {
-      char c = line.charAt(i);
-      if (escaped) {
-        cell.append(c);
-        escaped = false;
-      } else if (c == '\\') {
-        escaped = true;
-      } else if (c == '|') {
-        cells.add(cell.toString().strip());
-        cell.setLength(0);
-      } else {
-        cell.append(c);
-      }
-    }
-    if (escaped) cell.append('\\');
-    cells.add(cell.toString().strip());
-    return cells;
-  }
-
-  private static boolean isTableSeparator(List<String> cells) {
-    return !cells.isEmpty() && cells.stream().allMatch(cell -> cell.matches(":?-{3,}:?"));
-  }
-
-  private static Node markdownTable(List<String> header, List<List<String>> rows) {
-    GridPane grid = new GridPane();
-    grid.getStyleClass().add("markdown-table");
-    grid.setMaxWidth(Region.USE_PREF_SIZE);
-
-    for (int column = 0; column < header.size(); column++) {
-      int longest = header.get(column).length();
-      for (List<String> row : rows) longest = Math.max(longest, row.get(column).length());
-      ColumnConstraints constraints = new ColumnConstraints();
-      constraints.setMinWidth(90);
-      constraints.setPrefWidth(Math.max(110, Math.min(300, 28 + longest * 7.0)));
-      constraints.setMaxWidth(360);
-      grid.getColumnConstraints().add(constraints);
-      grid.add(tableCell(header.get(column), true, 0), column, 0);
-    }
-    for (int row = 0; row < rows.size(); row++) {
-      for (int column = 0; column < header.size(); column++)
-        grid.add(tableCell(rows.get(row).get(column), false, row), column, row + 1);
-    }
-
-    ScrollPane tableScroll = new ScrollPane(grid);
-    tableScroll.getStyleClass().add("markdown-table-scroll");
-    tableScroll.setFitToHeight(true);
-    tableScroll.setFitToWidth(false);
-    tableScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
-    tableScroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-    tableScroll.setMaxWidth(Double.MAX_VALUE);
-
-    String markdown = tableMarkdown(header, rows);
-    MenuItem copy = new MenuItem("Копировать таблицу");
-    copy.setOnAction(event -> {
-      ClipboardContent content = new ClipboardContent();
-      content.putString(markdown);
-      Clipboard.getSystemClipboard().setContent(content);
-    });
-    ContextMenu menu = new com.neuralsoul.ui.components.NeuralContextMenu(copy);
-    tableScroll.setOnContextMenuRequested(event ->
-        menu.show(tableScroll, event.getScreenX(), event.getScreenY()));
-    return tableScroll;
-  }
-
-  private static StackPane tableCell(String value, boolean header, int row) {
-    TextFlow content = new TextFlow();
-    content.setMaxWidth(Double.MAX_VALUE);
-    String text = value == null ? "" : value;
-    Matcher bold = MARKDOWN_BOLD.matcher(text);
-    int from = 0;
-    while (bold.find()) {
-      if (bold.start() > from) addInlineText(content, text.substring(from, bold.start()), false, header);
-      addInlineText(content, bold.group(1), false, true);
-      from = bold.end();
-    }
-    if (from < text.length()) addInlineText(content, text.substring(from), false, header);
-    if (content.getChildren().isEmpty()) addInlineText(content, " ", false, header);
-
-    StackPane cell = new StackPane(content);
-    cell.setAlignment(Pos.TOP_LEFT);
-    cell.setPadding(new Insets(7, 9, 7, 9));
-    cell.setMaxWidth(Double.MAX_VALUE);
-    cell.getStyleClass().add(header ? "markdown-table-header" : "markdown-table-cell");
-    if (!header && row % 2 == 1) cell.getStyleClass().add("markdown-table-cell-alt");
-    return cell;
-  }
-
-  private static String tableMarkdown(List<String> header, List<List<String>> rows) {
-    StringBuilder out = new StringBuilder("| ").append(String.join(" | ", header)).append(" |\n|");
-    for (int i = 0; i < header.size(); i++) out.append(" --- |");
-    for (List<String> row : rows) out.append("\n| ").append(String.join(" | ", row)).append(" |");
-    return out.toString();
-  }
-
-  /** Renders Markdown level-3 headings as a slightly larger bold line. */
-  private static Node headingMarkdown(String text, boolean thinking) {
-    Matcher matcher = MARKDOWN_H3.matcher(text == null ? "" : text);
-    if (!matcher.find()) return inlineMarkdown(text, thinking);
-    VBox box = new VBox(3);
-    int from = 0;
-    do {
-      if (matcher.start() > from) {
-        String before = text.substring(from, matcher.start()).replaceFirst("\\s+$", "");
-        if (!before.isBlank()) box.getChildren().add(inlineMarkdown(before, thinking));
-      }
-      Label heading = new Label(matcher.group(1).trim());
-      heading.setWrapText(true);
-      heading.setMaxWidth(Double.MAX_VALUE);
-      UiStyles.heading(heading, thinking);
-      box.getChildren().add(heading);
-      from = matcher.end();
-    } while (matcher.find());
-    if (from < text.length()) {
-      String tail = text.substring(from).replaceFirst("^\\s+", "");
-      if (!tail.isBlank()) box.getChildren().add(inlineMarkdown(tail, thinking));
-    }
-    box.setFillWidth(true);
-    return box;
-  }
-
-  /** Renders **bold** and `inline code`, leaving incomplete streamed markup unchanged. */
-  private static Node inlineMarkdown(String value, boolean thinking) {
-    String text = value == null ? "" : value;
-    Matcher matcher = MARKDOWN_INLINE.matcher(text);
-    if (!matcher.find()) return selectableText(text, thinking);
-
-    TextFlow flow = new TextFlow();
-    flow.setMaxWidth(Double.MAX_VALUE);
-    int from = 0;
-    do {
-      if (matcher.start() > from) addInlineText(flow, text.substring(from, matcher.start()), thinking, false);
-      if (matcher.group(1) != null) addInlineText(flow, matcher.group(1), thinking, true);
-      else addInlineCode(flow, matcher.group(2), thinking);
-      from = matcher.end();
-    } while (matcher.find());
-    if (from < text.length()) addInlineText(flow, text.substring(from), thinking, false);
-
-    MenuItem copy = new MenuItem("Копировать текст");
-    copy.setOnAction(event -> {
-      ClipboardContent content = new ClipboardContent();
-      content.putString(text);
-      Clipboard.getSystemClipboard().setContent(content);
-    });
-    ContextMenu menu = new com.neuralsoul.ui.components.NeuralContextMenu(copy);
-    flow.setOnContextMenuRequested(event -> menu.show(flow, event.getScreenX(), event.getScreenY()));
-    return flow;
-  }
-
-  private static void addInlineText(TextFlow flow, String value, boolean thinking, boolean bold) {
-    if (value == null || value.isEmpty()) return;
-    Text node = new Text(value);
-    UiStyles.chatInline(node, thinking, bold);
-    flow.getChildren().add(node);
-  }
-
-  private static void addInlineCode(TextFlow flow, String value, boolean thinking) {
-    if (value == null || value.isEmpty()) return;
-    Label node = new Label(value);
-    UiStyles.chatInlineCode(node, thinking);
-    flow.getChildren().add(node);
+    return ChatMarkdownRenderer.render(value, thinking, ChatPage::codeBlock,
+        text -> selectableText(text, thinking));
   }
 
   private static TextArea selectableText(String text, boolean thinking) {
@@ -787,6 +550,7 @@ public final class ChatPage extends BorderPane {
     TextFlow codeFlow = highlightedCode(clean, lang);
     codeFlow.setLineSpacing(1.5);
     UiStyles.codeFlow(codeFlow);
+    SelectableTextFlow.install(codeFlow);
 
     ScrollPane codeScroll = new ScrollPane(codeFlow);
     codeScroll.setFitToHeight(true);

@@ -24,6 +24,7 @@ public final class Icons {
           Map.entry("memory", "M4 3 H20 V21 H4 Z M8 7 H16 M8 11 H16 M8 15 H12"),
           Map.entry("folder", "M2 5 H9 L12 8 H22 V21 H2 Z"),
           Map.entry("globe", "M12 2 A10 10 0 1 1 11.9 2 M2 12 H22 M12 2 Q4 12 12 22 Q20 12 12 2"),
+          Map.entry("vision", "M2 12 Q12 -2 22 12 Q12 26 2 12 Z M12 8 A4 4 0 1 1 11.99 8"),
           Map.entry("monitor", "M2 3 H22 V17 H2 Z M12 17 V22 M7 22 H17"),
           Map.entry("voice", "M3 9 H7 L12 4 V20 L7 15 H3 Z M16 8 Q20 12 16 16 M19 4 Q27 12 19 20"),
           Map.entry(
@@ -36,6 +37,7 @@ public final class Icons {
               "M8 5 A4 4 0 0 1 16 5 V12 A4 4 0 0 1 8 12 Z M4 10 V12 A8 8 0 0 0 20 12 V10 M12 20"
                   + " V24"),
           Map.entry("send", "M3 3 L22 12 L3 21 L8 12 Z M8 12 H21"),
+          Map.entry("copy", "M8 8 H21 V22 H8 Z M4 16 H3 V2 H16 V5"),
           Map.entry("file", "M5 2 H14 L20 8 V22 H5 Z M14 2 V8 H20 M8 13 H17 M8 17 H15"),
           Map.entry(
               "chip",

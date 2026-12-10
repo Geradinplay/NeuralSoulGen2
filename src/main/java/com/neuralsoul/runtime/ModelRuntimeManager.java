@@ -43,7 +43,8 @@ public final class ModelRuntimeManager implements AutoCloseable {
     if (mains.size() > 1)
       throw new IllegalStateException("Для профиля " + state.activeProfile.get().label() + " выбрано несколько Main LLM");
     ModelAssignment model = mains.get(0);
-    if (model.cloudModel()) return ModelLaunchConfig.cloud(model, model.snapshotProfile(), model.maxOutputTokens.get());
+    if (model.cloudModel()) return ModelLaunchConfig.cloud(model, model.snapshotProfile(), model.maxOutputTokens.get())
+        .withVision(model.visionEnabled.get() ? VisionLaunchConfig.cloud() : VisionLaunchConfig.disabled());
 
     String device = state.automatic.get()
         ? placementPlan.device(AutomaticModelPlacement.Purpose.MAIN, model.fileName, model.device.get())
@@ -82,7 +83,9 @@ public final class ModelRuntimeManager implements AutoCloseable {
         state.automatic.get(),
         state.allowSwap.get(),
         state.allowRamOffload.get(),
-        loras);
+        loras).withVision(model.visionEnabled.get()
+            ? VisionLaunchConfig.local(model.visionModelPath.get(), model.visionGpuOffload.get(), device)
+            : VisionLaunchConfig.disabled());
   }
 
   public synchronized void start(ModelLaunchConfig cfg) throws Exception {
@@ -182,6 +185,9 @@ public final class ModelRuntimeManager implements AutoCloseable {
     }
 
     ExtraLaunchArgs.append(command, cfg.extraLaunchArgs());
+    cfg.vision().appendArgs(command);
+    if (cfg.vision().enabled()) System.out.println("[Vision] Projector: " + cfg.vision().projector()
+        + " | GPU offload: " + cfg.vision().gpuOffload());
     System.out.println("[Runtime] Executable: " + executable);
     System.out.println("[Runtime] Command: " + String.join(" ", command));
 

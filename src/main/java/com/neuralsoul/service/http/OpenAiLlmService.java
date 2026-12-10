@@ -27,15 +27,21 @@ public final class OpenAiLlmService extends AbstractHttpService implements LlmSe
   }
 
   Map<String, Object> requestPayload(LlmConfig c, List<ConversationTurn> messages, String model, boolean streaming) {
+    // A local vision request must not silently send attached image bytes to a remote endpoint.
+    if (!http.directOpenAi() && messages.stream().anyMatch(m -> !m.images().isEmpty())) {
+      String host = java.net.URI.create(c.endpoint().baseUrl()).getHost();
+      if (!Set.of("localhost", "127.0.0.1", "[::1]", "::1").contains(host))
+        throw new IllegalArgumentException("Зрение: локальный ввод изображений разрешён только для loopback API");
+    }
     Map<String, Object> payload = new LinkedHashMap<>();
     String selected = http.directOpenAi() ? c.model() : (model == null || model.isBlank() ? c.model() : model);
     if (!selected.isBlank()) payload.put("model", selected);
     if (http.directOpenAi()) {
-      payload.put("input", messages.stream().map(m -> Map.of("role", "system".equals(m.role()) ? "developer" : m.role(), "content", m.content())).toList());
+      payload.put("input", messages.stream().map(m -> VisionPayload.message(m, true)).toList());
       payload.put("store", false);
       payload.put("stream", true);
     } else {
-      payload.put("messages", messages.stream().map(m -> Map.of("role", m.role(), "content", m.content())).toList());
+      payload.put("messages", messages.stream().map(m -> VisionPayload.message(m, false)).toList());
       payload.put("temperature", c.temperature());
       payload.put("max_tokens", c.maxTokens());
       payload.putAll(requestOptions);

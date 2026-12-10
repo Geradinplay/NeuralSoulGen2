@@ -318,6 +318,7 @@ public final class AppState {
           .filter(f -> !java.nio.file.Files.isSymbolicLink(f))
           .filter(f -> f.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".gguf"))
           .filter(f -> !isInsideExcludedDirectory(root.relativize(f)))
+          .filter(f -> !f.getFileName().toString().toLowerCase(Locale.ROOT).contains("mmproj"))
           .sorted()
           .forEach(f -> {
             java.nio.file.Path relativePath = root.relativize(f).normalize();
@@ -360,7 +361,9 @@ public final class AppState {
       String name = part.toString();
       if (name.equalsIgnoreCase("lora")
           || name.equalsIgnoreCase("tts")
-          || name.equalsIgnoreCase("stt")) return true;
+          || name.equalsIgnoreCase("stt")
+          || name.equalsIgnoreCase("vision")
+          || name.equalsIgnoreCase("mmproj")) return true;
     }
     return false;
   }

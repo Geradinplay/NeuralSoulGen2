@@ -179,7 +179,7 @@ public final class ChatAttachmentRail extends VBox {
     animation.play();
   }
 
-  private record FileIcon(String path, String dark, String light) {}
+  record FileIcon(String path, String dark, String light) {}
   private static final String DOC = "M5 2 H14 L20 8 V22 H5 Z M14 2 V8 H20 ";
   private static FileIcon glyph(String path, String dark, String light) {
     return new FileIcon(path, dark, light);
@@ -244,7 +244,7 @@ public final class ChatAttachmentRail extends VBox {
     }
     return result.toString();
   }
-  private static FileIcon iconFor(String ext) {
+  static FileIcon iconFor(String ext) {
     return switch(ext) {
       case "PY","PYW","PYI","PYC","IPYNB" -> glyph("M12 2 H8 Q4 2 4 6 V10 H12 M12 2 Q17 2 17 6 V11 Q17 14 13 14 H8 Q5 14 5 18 V20 M12 22 H16 Q20 22 20 18 V14 H12 M12 22 Q7 22 7 18 V13 Q7 10 11 10 H16 Q19 10 19 6 V4 M9 5 H9.1 M15 19 H15.1", "#79b8ed", "#286b9d");
       case "JAVA","CLASS","JAR" -> glyph("M8 3 Q14 6 9 10 M13 2 Q19 5 13 9 M4 12 H17 V16 Q17 20 11 20 Q4 20 4 16 Z M17 13 H20 Q23 13 21 16 L17 17 M2 22 H20", "#efa36f", "#ac4c1c");
@@ -301,7 +301,7 @@ public final class ChatAttachmentRail extends VBox {
       default -> glyph(DOC, "#b8c6df", "#536780");
     };
   }
-  private static String fileType(String name) {
+  static String fileType(String name) {
     String upper = name.toUpperCase(Locale.ROOT);
     if (upper.equals("DOCKERFILE") || upper.startsWith("DOCKERFILE.")) return "DOCKERFILE";
     if (upper.equals("CONTAINERFILE") || upper.startsWith("CONTAINERFILE.")) return "CONTAINERFILE";
@@ -310,7 +310,7 @@ public final class ChatAttachmentRail extends VBox {
     int dot = upper.lastIndexOf('.');
     return dot >= 0 && dot < upper.length()-1 ? upper.substring(dot+1) : "FILE";
   }
-  private static StackPane symbol(String path, String color, double size) {
+  static StackPane symbol(String path, String color, double size) {
     SVGPath shape = new SVGPath(); shape.setContent(path);
     shape.setFill(Color.TRANSPARENT); shape.setStroke(Color.web(color));
     shape.setStrokeWidth(1.55); shape.setStrokeLineCap(StrokeLineCap.ROUND); shape.setStrokeLineJoin(StrokeLineJoin.ROUND);
@@ -321,7 +321,7 @@ public final class ChatAttachmentRail extends VBox {
     pane.setMouseTransparent(true);
     return pane;
   }
-  private static String sizeLabel(Path path) {
+  static String sizeLabel(Path path) {
     try {
       long bytes = Files.size(path);
       if (bytes < 1024) return bytes + " Б";
