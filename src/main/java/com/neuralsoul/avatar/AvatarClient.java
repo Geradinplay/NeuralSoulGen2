@@ -21,6 +21,8 @@ public final class AvatarClient implements AutoCloseable {
   private CompletableFuture<WebSocket> outgoing = CompletableFuture.completedFuture(null);
   private String token = "";
   private boolean requestedToken;
+  private long lastMouthTrace, lastApiErrorTrace;
+  private String tracedMouthRequest;
   private volatile List<String> inputParameters = List.of();
   public List<String> inputParameters() { return inputParameters; }
   public synchronized void refreshInputParameters() {
@@ -97,7 +99,18 @@ public final class AvatarClient implements AutoCloseable {
         }
         inputParameters = List.copyOf(names);
       }
+      case "InjectParameterDataResponse" -> {
+        if (tracedMouthRequest != null && Objects.equals(tracedMouthRequest, msg.get("requestID"))) {
+          com.neuralsoul.service.tts.TtsTrace.log("LIP_VTS_ACK", "request=" + tracedMouthRequest);
+          tracedMouthRequest = null;
+        }
+      }
       case "APIError" -> {
+        long now=System.nanoTime();
+        if (now-lastApiErrorTrace >= 1_000_000_000L || (tracedMouthRequest != null && Objects.equals(tracedMouthRequest,msg.get("requestID")))) {
+          lastApiErrorTrace=now;
+          com.neuralsoul.service.tts.TtsTrace.log("VTS_API_ERROR", "request="+msg.get("requestID")+" error="+data.get("message"));
+        }
         if(!authenticated && !requestedToken) requestToken();
         else status="VTS: " + data.getOrDefault("message","Ошибка API");
       }
@@ -123,24 +136,36 @@ public final class AvatarClient implements AutoCloseable {
   /** Admit both independent messages together; never drop the second just because the first is in flight. */
   public synchronized boolean sendFrame(Map<String,Double> animation, Map<String,Double> mouth) {
     if(!ready() || !outgoing.isDone()) return false;
-    inject(animation);
-    inject(mouth);
+    inject(animation, false);
+    inject(mouth, true);
     return true;
   }
-  private void inject(Map<String,Double> weights) {
+  private void inject(Map<String,Double> weights, boolean mouth) {
     List<Object> values=new ArrayList<>();
     weights.forEach((id,v)-> { if(Double.isFinite(v)) values.add(Map.of("id",id,"value",v,"weight",1)); });
-    if(!values.isEmpty()) send("InjectParameterDataRequest",Map.of("faceFound",true,"mode","set","parameterValues",values));
+    if(values.isEmpty()) return;
+    Map<String,Object> data = new LinkedHashMap<>();
+    data.put("mode", "set"); data.put("parameterValues", values);
+    // Only the animation channel owns the global face-tracking flag.
+    if(!mouth) data.put("faceFound", true);
+    String requestId = send("InjectParameterDataRequest", data);
+    long now = System.nanoTime();
+    if(mouth && now-lastMouthTrace >= 1_000_000_000L) {
+      lastMouthTrace=now; tracedMouthRequest=requestId;
+      com.neuralsoul.service.tts.TtsTrace.log("LIP_VTS_SEND", "request="+requestId+" values="+weights);
+    }
   }
-  private synchronized void send(String type, Map<String,Object> data) {
-    WebSocket ws=socket; if(ws==null || ws.isOutputClosed()) return;
-    String message=Json.write(Map.of("apiName","VTubeStudioPublicAPI","apiVersion","1.0","requestID",UUID.randomUUID().toString(),"messageType",type,"data",data));
+  private synchronized String send(String type, Map<String,Object> data) {
+    WebSocket ws=socket; if(ws==null || ws.isOutputClosed()) return null;
+    String requestId=UUID.randomUUID().toString();
+    String message=Json.write(Map.of("apiName","VTubeStudioPublicAPI","apiVersion","1.0","requestID",requestId,"messageType",type,"data",data));
     long id=generation;
     outgoing=outgoing.thenCompose(ignored -> ws.sendText(message,true));
     outgoing.whenComplete((v,e)->{if(e!=null) fail(id,e);});
+    return requestId;
   }
   @Override public synchronized void close() {
-    generation++; inputParameters=List.of(); authenticated=false; status="Не подключён";
+    generation++; tracedMouthRequest=null; inputParameters=List.of(); authenticated=false; status="Не подключён";
     if(pending!=null) pending.cancel(true); pending=null;
     WebSocket ws=socket; socket=null;
     if(ws!=null) {

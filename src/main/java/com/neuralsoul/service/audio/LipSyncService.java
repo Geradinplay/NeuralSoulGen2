@@ -43,6 +43,16 @@ public final class LipSyncService {
   private long lastSample;
   private volatile long previewUntil;
   private Frame manualPreview;
+  private long lastAudioTrace;
+  private long speechWrites;
+
+  /** Real speech takes precedence over the silent rig test. */
+  private synchronized void onSpeechWrite() {
+    speechWrites++;
+    if (manualPreview != null || previewUntil != 0) {
+      manualPreview = null; previewUntil = 0;
+    }
+  }
 
   public Config config() { return config; }
   public Frame latest() { return latest; }
@@ -94,6 +104,14 @@ public final class LipSyncService {
       Feature value = track.current(c.leadMs());
       if (value != null && value.rms() > rms) { rms = value.rms(); shape = value.form(); }
     }
+    if (speechWrites > 0 && now - lastAudioTrace >= 1_000_000_000L) {
+      lastAudioTrace = now;
+      com.neuralsoul.service.tts.TtsTrace.log("LIP_AUDIO", "speechBlocks=" + speechWrites
+          + " tracks=" + tracks.size() + " rms=" + rms + " gate=" + c.gate()
+          + " gain=" + c.gain() + " target=" + clamp((rms-c.gate())*c.gain())
+          + " clock=" + tracks.stream().map(Track::diagnostic).toList());
+      speechWrites = 0;
+    }
     double target = clamp((rms - c.gate()) * c.gain());
     if (previewUntil > now && rms <= c.gate()) {
       double t = (2_500_000_000L - (previewUntil - now)) / 1e9;
@@ -129,6 +147,13 @@ public final class LipSyncService {
       long threshold = played - rate / 4L;
       while (!features.isEmpty() && features.peekFirst().end() <= threshold) features.removeFirst();
     }
+    private synchronized String diagnostic() {
+      Feature first = features.peekFirst(), last = features.peekLast();
+      double peak = 0;
+      for (Feature f : features) peak = Math.max(peak, f.rms());
+      return "played=" + position() + ",next=" + nextFrame + ",features=" + features.size()
+          + ",range=" + (first == null ? "-" : first.start() + ".." + last.end()) + ",peak=" + peak;
+    }
     private synchronized void clearFeatures() { features.clear(); }
     /** Flush/restart invalidates all previously queued animation features. */
     public synchronized void reset() {
@@ -150,6 +175,7 @@ public final class LipSyncService {
       return write(pcm, offset, length, speech, () -> true);
     }
     public int write(byte[] pcm, int offset, int length, boolean speech, BooleanSupplier valid) {
+      if (speech && config.enabled() && valid.getAsBoolean()) onSpeechWrite();
       long start, ticket;
       synchronized (this) {
         ticket = revision;

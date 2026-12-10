@@ -114,11 +114,16 @@ public final class AvatarRuntime implements AutoCloseable {
     if(expression!=null&&now>=expressionEnd){client.sendExpression(expression,false);expression=null;}
     accumulator+=dt;
     while(accumulator>=1.0/60){accumulator-=1.0/60;if(idleEnabled)baseTime+=1.0/60;}
-    legacy=idleEnabled&&baseFormula!=null?baseFormula.evaluate(baseTime,1.0/60):Map.of();
-    // No catch-up bursts: emit a single current frame.
+    // An invalid animation formula must not suppress the independent speech channel.
     Map<String,Double> values=new HashMap<>();
+    try {
+    legacy=idleEnabled&&baseFormula!=null?baseFormula.evaluate(baseTime,1.0/60):Map.of();
     if(formula!=null){double t=(now-started)/1e9;if(!loop&&t>=duration){formula=null;}else {values.putAll(formula.evaluate(loop?t%duration:t,(now-previousFormulaFrame)/1e9));previousFormulaFrame=now;}}
     if(formula==null){values.putAll(legacy);if(overlayFormula!=null){double t=(now-overlayStarted)/1e9;if(!overlayLoop&&t>=overlayDuration)overlayFormula=null;else overlayFormula.evaluate(overlayLoop?t%overlayDuration:t,1.0/fps).forEach((k,v)->values.merge(k,v,Double::sum));}}
+    } catch (RuntimeException ex) {
+      formula=null; overlayFormula=null; values.clear();
+      error="Ошибка анимации: "+ex.getMessage();
+    }
     LipSyncService.Config c=lip.config();
     Set<String> mouthKeys=new HashSet<>(MOUTH_KEYS);
     mouthKeys.add(c.openParameter()); mouthKeys.add(c.formParameter());
