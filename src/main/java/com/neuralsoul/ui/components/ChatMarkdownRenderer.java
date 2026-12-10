@@ -188,7 +188,7 @@ public final class ChatMarkdownRenderer {
   private TextFlow inline(org.commonmark.node.Node parent,Style style,String link) {
     TextFlow flow=new TextFlow(); flow.setMinWidth(0); flow.setMaxWidth(Double.MAX_VALUE); flow.setLineSpacing(2);
     for(org.commonmark.node.Node n=parent.getFirstChild();n!=null;n=n.getNext()) append(flow,n,style,link,0);
-    copyMenu(flow,text(parent),"Копировать текст"); return flow;
+    SelectableTextFlow.install(flow); return flow;
   }
   private void append(TextFlow flow,org.commonmark.node.Node n,Style s,String link,int depth) {
     if(depth>100){addText(flow,text(n),s,link);return;}

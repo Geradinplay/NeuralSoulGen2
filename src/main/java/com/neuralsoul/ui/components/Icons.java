@@ -37,6 +37,7 @@ public final class Icons {
               "M8 5 A4 4 0 0 1 16 5 V12 A4 4 0 0 1 8 12 Z M4 10 V12 A8 8 0 0 0 20 12 V10 M12 20"
                   + " V24"),
           Map.entry("send", "M3 3 L22 12 L3 21 L8 12 Z M8 12 H21"),
+          Map.entry("copy", "M8 8 H21 V22 H8 Z M4 16 H3 V2 H16 V5"),
           Map.entry("file", "M5 2 H14 L20 8 V22 H5 Z M14 2 V8 H20 M8 13 H17 M8 17 H15"),
           Map.entry(
               "chip",

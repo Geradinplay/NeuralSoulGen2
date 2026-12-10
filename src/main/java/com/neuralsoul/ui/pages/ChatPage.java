@@ -92,6 +92,12 @@ public final class ChatPage extends BorderPane {
               if (!tags.getChildren().isEmpty()) bubble.getChildren().add(tags);
             }
             bubble.getChildren().add(body);
+            MenuItem copyMessage = new MenuItem("Копировать сообщение (Markdown)");
+            copyMessage.setOnAction(e -> SelectableTextFlow.copy(m.text()));
+            NeuralContextMenu messageMenu = new NeuralContextMenu(copyMessage);
+            bubble.setOnContextMenuRequested(e -> {
+              messageMenu.show(bubble,e.getScreenX(),e.getScreenY()); e.consume();
+            });
             for (ChatMessage change : diffLayout.attachments().getOrDefault(messageIndex, List.of())) {
               VBox inlineDiff = new VBox(6, Ui.label("File Diff", "card-title"), diffBlock(change.text()));
               inlineDiff.setMinWidth(0);
@@ -131,7 +137,7 @@ public final class ChatPage extends BorderPane {
               avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
               avatar.setStyle("-fx-background-color:#293044;-fx-background-radius:10;");
               VBox message = new VBox(5, Ui.label(author,"card-title"), bubble);
-              if (m.hasVisibleContent()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")),"muted"));
+              if (m.hasVisibleContent()) message.getChildren().add(messageFooter(m));
               message.setMinWidth(0);
               HBox.setHgrow(message, Priority.ALWAYS);
               HBox row = new HBox(10,avatar,message);
@@ -403,6 +409,17 @@ public final class ChatPage extends BorderPane {
     return box;
   }
 
+  private static Node messageFooter(ChatMessage message) {
+    Button copy = new Button("", Icons.of("copy"));
+    copy.setTooltip(new Tooltip("Копировать всё сообщение (Markdown)"));
+    copy.setAccessibleText("Копировать сообщение");
+    copy.setStyle("-fx-background-color:transparent;-fx-border-color:transparent;-fx-padding:2 5;-fx-cursor:hand;");
+    copy.setOnAction(e -> SelectableTextFlow.copy(message.text()));
+    HBox footer = new HBox(8, Ui.label(message.time().format(DateTimeFormatter.ofPattern("HH:mm")),"muted"), copy);
+    footer.setAlignment(Pos.CENTER_LEFT);
+    return footer;
+  }
+
   /** Text and actual file changes share the same message bubble in chronological order. */
   private static Node renderReplyTimeline(ChatMessage message, boolean thinking) {
     if (message.inlineDiffs().isEmpty()) return renderMessage(message.text(), thinking);
@@ -530,6 +547,7 @@ public final class ChatPage extends BorderPane {
     TextFlow codeFlow = highlightedCode(clean, lang);
     codeFlow.setLineSpacing(1.5);
     UiStyles.codeFlow(codeFlow);
+    SelectableTextFlow.install(codeFlow);
 
     ScrollPane codeScroll = new ScrollPane(codeFlow);
     codeScroll.setFitToHeight(true);
