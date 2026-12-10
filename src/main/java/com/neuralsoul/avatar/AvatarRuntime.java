@@ -13,8 +13,8 @@ public final class AvatarRuntime implements AutoCloseable {
   private final VTSIdleGenerator idle=new VTSIdleGenerator(client);
   private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"avatar-loop");t.setDaemon(true);return t;});
   private volatile LipSyncService lipSync = new LipSyncService();
-  private LipSyncService.Config previousLipConfig = LipSyncService.Config.defaults();
-  private boolean previousLipForm, previousLipOpen;
+  private String previousLipForm, previousLipOpen;
+  private static final Set<String> MOUTH_KEYS = Set.of("NSMouthOpen","NSMouthForm","ParamMouthOpen","ParamMouthOpenY","ParamMouthForm","MouthOpen","MouthSmile","VoiceVolume","VoiceFrequency","VoiceVolumePlusMouthOpen","VoiceFrequencyPlusMouthSmile");
   public void setLipSyncService(LipSyncService service) { lipSync = Objects.requireNonNull(service); }
   public void configureLipSync(LipSyncService.Config config) { lipSync.configure(config); }
   public LipSyncService.Frame lipSyncFrame() { return lipSync.latest(); }
@@ -73,7 +73,7 @@ public final class AvatarRuntime implements AutoCloseable {
   public Map<String,Double> latest(){return latest;}
   public String status(){return error.isEmpty()?client.status():error;}
   public synchronized void connect(String uri){error="";client.connect(uri);}
-  public synchronized void disconnect(){stop();client.close();blended.clear();previousLipConfig=LipSyncService.Config.defaults();previousLipForm=false;previousLipOpen=false;}
+  public synchronized void disconnect(){stop();client.close();blended.clear();previousLipForm=null;previousLipOpen=null;}
   public synchronized void play(FormulaAnimation animation,double seconds,boolean repeat){
     if(!Double.isFinite(seconds)||seconds<=0)throw new IllegalArgumentException("Длительность должна быть больше 0");
     idle.clearOverlays(); overlayFormula=null; formula=animation;duration=seconds;loop=repeat;started=System.nanoTime();previousFormulaFrame=started;error="";
@@ -108,8 +108,8 @@ public final class AvatarRuntime implements AutoCloseable {
     long now=System.nanoTime();double dt=lastTick==0?0:Math.min(.1,(now-lastTick)/1e9);lastTick=now;
     LipSyncService lip = lipSync;
     LipSyncService.Frame lipFrame;
-    boolean manual;
-    synchronized(lip) { lipFrame = lip.sample(now); manual = lip.manualPreviewActive(); }
+    boolean manual, testing;
+    synchronized(lip) { lipFrame = lip.sample(now); manual = lip.manualPreviewActive(); testing = lip.testActive(now); }
     if(!client.ready()&&formula==null&&overlayFormula==null){accumulator=0;return;}
     if(expression!=null&&now>=expressionEnd){client.sendExpression(expression,false);expression=null;}
     accumulator+=dt;
@@ -119,24 +119,29 @@ public final class AvatarRuntime implements AutoCloseable {
     Map<String,Double> values=new HashMap<>();
     if(formula!=null){double t=(now-started)/1e9;if(!loop&&t>=duration){formula=null;}else {values.putAll(formula.evaluate(loop?t%duration:t,(now-previousFormulaFrame)/1e9));previousFormulaFrame=now;}}
     if(formula==null){values.putAll(legacy);if(overlayFormula!=null){double t=(now-overlayStarted)/1e9;if(!overlayLoop&&t>=overlayDuration)overlayFormula=null;else overlayFormula.evaluate(overlayLoop?t%overlayDuration:t,1.0/fps).forEach((k,v)->values.merge(k,v,Double::sum));}}
+    LipSyncService.Config c=lip.config();
+    Set<String> mouthKeys=new HashSet<>(MOUTH_KEYS);
+    mouthKeys.add(c.openParameter()); mouthKeys.add(c.formParameter());
+    if(previousLipOpen!=null)mouthKeys.add(previousLipOpen);
+    if(previousLipForm!=null)mouthKeys.add(previousLipForm);
+    values.keySet().removeAll(mouthKeys);
+    blended.keySet().removeAll(mouthKeys);
     // Previously controlled parameters return to neutral when no longer animated.
     for(String key:blended.keySet())values.putIfAbsent(key,0.0);
     double alpha=1-Math.pow(.7,60.0/fps);
     values.replaceAll((k,v)->blended.getOrDefault(k,0.0)+(v-blended.getOrDefault(k,0.0))*alpha);
     blended.clear();blended.putAll(values);
-    // Merge after procedural smoothing. Speech has its own attack/release envelope;
-    // never add its transient keys to the animation's persistent neutralization map.
-    LipSyncService.Config c=lip.config();
-    boolean driveOpen=c.enabled()||manual;
-    if(previousLipOpen&&(!driveOpen||!previousLipConfig.openParameter().equals(c.openParameter())))
-      values.putIfAbsent(previousLipConfig.openParameter(),0.0);
-    boolean driveForm=!c.openParameter().equals(c.formParameter())&&(manual||(c.enabled()&&c.spectral()&&lipFrame.open()>.01));
-    if(previousLipForm&&(!driveForm||!previousLipConfig.formParameter().equals(c.formParameter())))
-      values.putIfAbsent(previousLipConfig.formParameter(),.5);
-    if(driveOpen) values.put(c.openParameter(),lipFrame.open());
-    if(driveForm) values.put(c.formParameter(),lipFrame.form());
-    previousLipConfig=c;previousLipForm=driveForm;previousLipOpen=driveOpen;
-    latest=Map.copyOf(values);client.sendWeights(values);
+    // Mouth has its own transport message and is never part of Idle.
+    boolean driveOpen=manual || (c.enabled() && (testing || lipFrame.open()>0 || lipFrame.rms()>c.gate()));
+    boolean driveForm=(manual || (driveOpen && c.spectral())) && !c.openParameter().equals(c.formParameter());
+    Map<String,Double> mouth=new HashMap<>();
+    if(previousLipOpen!=null && (!driveOpen || !previousLipOpen.equals(c.openParameter()))) mouth.put(previousLipOpen,0.0);
+    if(previousLipForm!=null && (!driveForm || !previousLipForm.equals(c.formParameter()))) mouth.put(previousLipForm,.5);
+    if(driveOpen) mouth.put(c.openParameter(),lipFrame.open());
+    if(driveForm) mouth.put(c.formParameter(),lipFrame.form());
+    latest=Map.copyOf(values);
+    // Keep pending neutral reset until transport admits the frame.
+    if(client.sendFrame(values,mouth)) {previousLipOpen=driveOpen?c.openParameter():null;previousLipForm=driveForm?c.formParameter():null;}
   }
   @Override public synchronized void close(){stop();worker.shutdownNow();client.close();}
 }

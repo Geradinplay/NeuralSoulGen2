@@ -1,6 +1,7 @@
 package com.neuralsoul.avatar;
 
 import com.neuralsoul.service.http.Json;
+import com.neuralsoul.service.audio.LipSyncService;
 import java.net.URI;
 import java.net.http.*;
 import java.nio.file.*;
@@ -20,6 +21,11 @@ public final class AvatarClient implements AutoCloseable {
   private CompletableFuture<WebSocket> outgoing = CompletableFuture.completedFuture(null);
   private String token = "";
   private boolean requestedToken;
+  private volatile List<String> inputParameters = List.of();
+  public List<String> inputParameters() { return inputParameters; }
+  public synchronized void refreshInputParameters() {
+    if (ready()) send("InputParameterListRequest", Map.of());
+  }
   public String status() { return status; }
   public boolean ready() { return authenticated && socket != null && !socket.isOutputClosed(); }
   public synchronized void connect(String address) {
@@ -77,8 +83,19 @@ public final class AvatarClient implements AutoCloseable {
       }
       case "AuthenticationResponse" -> {
         authenticated=Boolean.TRUE.equals(data.get("authenticated"));
-        if(authenticated) { status="Подключён и авторизован"; registerParameters(); }
+        if(authenticated) { status="Подключён и авторизован"; registerParameters(); refreshInputParameters(); }
         else if(!requestedToken) requestToken(); else status="Авторизация отклонена";
+      }
+      case "InputParameterListResponse" -> {
+        Set<String> names = new TreeSet<>();
+        for (String key : List.of("defaultParameters", "customParameters")) {
+          if (data.get(key) instanceof List<?> entries) {
+            for (Object entry : entries) {
+              if (entry instanceof Map<?,?> item && item.get("name") instanceof String name && !name.isBlank()) names.add(name);
+            }
+          }
+        }
+        inputParameters = List.copyOf(names);
       }
       case "APIError" -> {
         if(!authenticated && !requestedToken) requestToken();
@@ -88,6 +105,8 @@ public final class AvatarClient implements AutoCloseable {
     }
   }
   private void registerParameters() {
+    for(String id : List.of(LipSyncService.OPEN_PARAMETER, LipSyncService.FORM_PARAMETER))
+      send("ParameterCreationRequest", Map.of("parameterName",id,"explanation","NeuralSoul lip sync: "+id,"min",0,"max",1,"defaultValue",id.equals(LipSyncService.FORM_PARAMETER)?.5:0));
     for(String id: List.of("ParamAngleX","ParamAngleY","ParamAngleZ","ParamBodyAngleX","ParamBodyAngleY","ParamBodyAngleZ","ParamEyeBallX","ParamEyeBallY","ParamExtraBlush","ParamBrowInnerUp","ParamEyeOpenL","ParamEyeOpenR","ParamMouthOpen","ParamBreath","ParamBodyX","ParamBodyY")) {
       double max=id.startsWith("ParamAngle")?15:id.startsWith("ParamBody")?10:1;
       double min=id.contains("Open")||id.contains("Blush")||id.contains("Breath")?0:-max;
@@ -99,7 +118,16 @@ public final class AvatarClient implements AutoCloseable {
   }
   public synchronized void sendWeights(Map<String,Double> weights) {
     // Don't queue stale frames if the socket is slower than the animation clock.
-    if(!ready() || !outgoing.isDone() || weights.isEmpty()) return;
+    sendFrame(weights, Map.of());
+  }
+  /** Admit both independent messages together; never drop the second just because the first is in flight. */
+  public synchronized boolean sendFrame(Map<String,Double> animation, Map<String,Double> mouth) {
+    if(!ready() || !outgoing.isDone()) return false;
+    inject(animation);
+    inject(mouth);
+    return true;
+  }
+  private void inject(Map<String,Double> weights) {
     List<Object> values=new ArrayList<>();
     weights.forEach((id,v)-> { if(Double.isFinite(v)) values.add(Map.of("id",id,"value",v,"weight",1)); });
     if(!values.isEmpty()) send("InjectParameterDataRequest",Map.of("faceFound",true,"mode","set","parameterValues",values));
@@ -112,7 +140,7 @@ public final class AvatarClient implements AutoCloseable {
     outgoing.whenComplete((v,e)->{if(e!=null) fail(id,e);});
   }
   @Override public synchronized void close() {
-    generation++; authenticated=false; status="Не подключён";
+    generation++; inputParameters=List.of(); authenticated=false; status="Не подключён";
     if(pending!=null) pending.cancel(true); pending=null;
     WebSocket ws=socket; socket=null;
     if(ws!=null) {

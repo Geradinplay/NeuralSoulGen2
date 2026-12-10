@@ -10,12 +10,12 @@ import javax.sound.sampled.SourceDataLine;
 /** CPU-only PCM analysis. The animation clock reads the features at the audio device's
  * playback position, not at the arrival time of network audio or at queue insertion. */
 public final class LipSyncService {
+  public static final String OPEN_PARAMETER = "NSMouthOpen", FORM_PARAMETER = "NSMouthForm";
   public record Config(boolean enabled, boolean spectral, String openParameter, String formParameter,
                        double gain, double gate, double attackMs, double releaseMs, int leadMs) {
     public Config {
-      openParameter = parameter(openParameter, "MouthOpen");
-      formParameter = parameter(formParameter, "VoiceFrequency");
-      if (openParameter.equals(formParameter)) spectral = false;
+      openParameter = parameter(openParameter, OPEN_PARAMETER);
+      formParameter = parameter(formParameter, FORM_PARAMETER);
       gain = bound(gain, .5, 20, 5);
       gate = bound(gate, 0, .2, .012);
       attackMs = bound(attackMs, 0, 250, 25);
@@ -23,7 +23,7 @@ public final class LipSyncService {
       leadMs = Math.max(-200, Math.min(200, leadMs));
     }
     public static Config defaults() {
-      return new Config(false, false, "MouthOpen", "VoiceFrequency", 5, .012, 25, 90, 0);
+      return new Config(false, false, OPEN_PARAMETER, FORM_PARAMETER, 5, .012, 25, 90, 0);
     }
     private static String parameter(String value, String fallback) {
       return value == null || value.isBlank() ? fallback : value.strip();
@@ -66,6 +66,7 @@ public final class LipSyncService {
     previewUntil = 0;
     manualPreview = new Frame(clamp(opening), clamp(shape), 0);
   }
+  public synchronized boolean testActive(long now) { return previewUntil > now; }
   public synchronized boolean manualPreviewActive() { return manualPreview != null; }
   public synchronized void stopTest() {
     previewUntil = 0;

@@ -125,31 +125,42 @@ public final class AvatarPage extends VBox {
     CheckBox enabled=new CheckBox("Включить синхронизацию губ");enabled.setSelected(initial.enabled());
     ComboBox<String> mode=new ComboBox<>();mode.getItems().setAll("Громкость (RMS)","Громкость и спектр (RMS + FFT)");
     mode.getSelectionModel().select(initial.spectral()?1:0);mode.setMaxWidth(Double.MAX_VALUE);
-    ComboBox<String> openId=new ComboBox<>();openId.setEditable(true);openId.getItems().setAll("MouthOpen","VoiceVolume","VoiceVolumePlusMouthOpen","ParamMouthOpen");openId.setValue(initial.openParameter());openId.setMaxWidth(Double.MAX_VALUE);
-    ComboBox<String> formId=new ComboBox<>();formId.setEditable(true);formId.getItems().setAll("VoiceFrequency","VoiceFrequencyPlusMouthSmile","MouthSmile");formId.setValue(initial.formParameter());formId.setMaxWidth(Double.MAX_VALUE);
+    ComboBox<String> openId=new ComboBox<>();openId.setEditable(true);openId.setValue(initial.openParameter());openId.setMaxWidth(Double.MAX_VALUE);
+    ComboBox<String> formId=new ComboBox<>();formId.setEditable(true);formId.setValue(initial.formParameter());formId.setMaxWidth(Double.MAX_VALUE);
+    Runnable refreshChoices=()->{
+      List<String> available=runtime.client().inputParameters();
+      updateLipChoices(openId,available,List.of("MouthOpen","VoiceVolume","VoiceVolumePlusMouthOpen","ParamMouthOpen",LipSyncService.OPEN_PARAMETER));
+      updateLipChoices(formId,available,List.of("MouthSmile","VoiceFrequency","VoiceFrequencyPlusMouthSmile",LipSyncService.FORM_PARAMETER));
+    };
+    refreshChoices.run();
+    Button refreshInputs=Ui.button("Обновить входы VTS","refresh",()->runtime.client().refreshInputParameters());
     Slider gain=lipSlider(.5,20,initial.gain()), gate=lipSlider(0,.2,initial.gate()), attack=lipSlider(0,250,initial.attackMs()), release=lipSlider(0,500,initial.releaseMs()), lead=lipSlider(-200,200,initial.leadMs());
     Label warning=hint("");warning.visibleProperty().bind(warning.textProperty().isNotEmpty());warning.managedProperty().bind(warning.visibleProperty());
     Runnable update=()->{
       boolean spectral=mode.getSelectionModel().getSelectedIndex()==1;
       String open=Objects.toString(openId.getValue(), "").strip(), form=Objects.toString(formId.getValue(), "").strip();
-      if(open.isBlank())open="MouthOpen";if(form.isBlank())form="VoiceFrequency";
-      warning.setText(spectral&&open.equals(form)?"Параметры открытия и формы должны различаться. Анализ формы отключён.":"");
+      if(open.isBlank())open=LipSyncService.OPEN_PARAMETER;if(form.isBlank())form=LipSyncService.FORM_PARAMETER;
+      warning.setText(open.equals(form)?"Параметры открытия и формы должны различаться. Анализ формы отключён.":"");
       var cfg=new LipSyncService.Config(enabled.isSelected(),spectral,open,form,gain.getValue(),gate.getValue(),attack.getValue(),release.getValue(),(int)Math.round(lead.getValue()));
       state.avatarLipSync.set(cfg);
     };
     Runnable apply=()->{update.run();save.run();};
     enabled.setOnAction(e->apply.run());mode.setOnAction(e->apply.run());
-    openId.valueProperty().addListener((o,a,b)->apply.run());formId.valueProperty().addListener((o,a,b)->apply.run());
-    openId.getEditor().focusedProperty().addListener((o,a,b)->{if(!b)openId.setValue(openId.getEditor().getText().strip());});
-    formId.getEditor().focusedProperty().addListener((o,a,b)->{if(!b)formId.setValue(formId.getEditor().getText().strip());});
+    openId.valueProperty().addListener((o,a,b)->{if(b!=null&&!b.isBlank())apply.run();});
+    formId.valueProperty().addListener((o,a,b)->{if(b!=null&&!b.isBlank())apply.run();});
+    for(ComboBox<String> field:List.of(openId,formId)){
+      field.getEditor().focusedProperty().addListener((o,a,b)->{
+        if(!b){String typed=field.getEditor().getText().strip();if(!typed.isBlank())field.setValue(typed);else field.getEditor().setText(field.getValue());}
+      });
+    }
     for(Slider slider:List.of(gain,gate,attack,release,lead)){
       slider.valueProperty().addListener((o,a,b)->{update.run();if(!slider.isValueChanging())save.run();});
       slider.valueChangingProperty().addListener((o,a,b)->{if(!b)save.run();});
     }
-    VBox parameters=Ui.card("Параметры VTube Studio",Ui.label("Открытие рта — входной параметр VTS","tiny"),openId,
-      hint("MouthOpen — стандартный вход VTS. ParamMouthOpen — пользовательский параметр, уже создаваемый NeuralSoul. Выберите тот, который связан с ртом в настройках вашей модели."),
+    VBox parameters=Ui.card("Параметры VTube Studio",refreshInputs,Ui.label("Открытие рта — входной параметр VTS","tiny"),openId,
+      hint("Выберите любой вход VTS, связанный с открытием рта вашей модели (0–1). Отключите Auto-Blinking и Auto-Breathing для рта."),
       Ui.label("Форма рта — входной параметр VTS","tiny"),formId,
-      hint("Для режима FFT привяжите VoiceFrequency (0–1) к форме рта Live2D. Это приближённая спектральная форма, не распознавание фонем."),warning);
+      hint("Выберите любой вход VTS, связанный с формой рта вашей модели. Отключите Auto-Blinking и Auto-Breathing. FFT приблизительно определяет форму, не фонемы."),warning);
     // Form mapping is also used by the manual preview in RMS mode.
     VBox controls=Ui.card("Чувствительность и синхронизация",lipSliderRow("Усиление",gain,"%.1f×"),lipSliderRow("Порог тишины (RMS)",gate,"%.3f"),lipSliderRow("Открытие (атака)",attack,"%.0f мс"),lipSliderRow("Закрытие (затухание)",release,"%.0f мс"),lipSliderRow("Опережение / задержка",lead,"%+.0f мс"),hint("Положительное значение — рот опережает звук. Отрицательное — запаздывает. Ноль использует позицию воспроизведения звукового устройства."));
     ProgressBar mouth=new ProgressBar(0), shape=new ProgressBar(.5);mouth.setMaxWidth(Double.MAX_VALUE);shape.setMaxWidth(Double.MAX_VALUE);
@@ -176,8 +187,18 @@ public final class AvatarPage extends VBox {
     Timeline monitor=new Timeline(new KeyFrame(Duration.millis(50),e->{if(manual.isSelected()&&!runtime.manualLipSyncPreviewActive())manual.setSelected(false);var f=runtime.lipSyncFrame();mouth.setProgress(f.open());shape.setProgress(f.form());level.setText(String.format(Locale.ROOT,"Открытие %.2f · форма %.2f · RMS %.3f",f.open(),f.form(),f.rms()));}));monitor.setCycleCount(Animation.INDEFINITE);
     VBox preview=Ui.card("Предварительный просмотр",Ui.label("Открытие рта","tiny"),mouth,Ui.label("Форма рта","tiny"),shape,level,manual,lipSliderRow("Открытие рта (ручное)",previewOpen,"%.2f"),lipSliderRow("Форма рта (ручная)",previewForm,"%.2f"),neutral,hint("Ползунки независимо управляют выбранными входами VTS, даже без TTS и FFT. Для проверки формы приоткройте рот и оставьте открытие фиксированным."),Ui.row(test,stop),hint("Для движения модели нужно подключение VTube Studio."));
     VBox page=new VBox(14,Ui.card("Синхронизация губ (Lip Sync)",enabled,hint("Анализ PCM-аудио от TTS на CPU. Не требует микрофона, виртуального аудиокабеля или дополнительной нейросети."),Ui.label("Режим анализа","tiny"),mode),parameters,controls,preview,Ui.row(Ui.spacer(),reset));
-    page.sceneProperty().addListener((o,a,b)->{if(b==null){monitor.stop();manual.setSelected(false);runtime.stopLipSyncTest();}else monitor.play();});
+    Timeline inputsMonitor=new Timeline(new KeyFrame(Duration.millis(500),e->refreshChoices.run()));inputsMonitor.setCycleCount(Animation.INDEFINITE);
+    page.sceneProperty().addListener((o,a,b)->{if(b==null){monitor.stop();inputsMonitor.stop();manual.setSelected(false);runtime.stopLipSyncTest();}else {runtime.client().refreshInputParameters();monitor.play();inputsMonitor.play();}});
     return page;
+  }
+  private static void updateLipChoices(ComboBox<String> box,List<String> available,List<String> fallback){
+    if(box.isShowing() || box.getEditor().isFocused())return;
+    Set<String> names=new LinkedHashSet<>(available.isEmpty()?fallback:available);
+    names.addAll(fallback.stream().filter(n->n.startsWith("NSMouth")).toList());
+    String selected=box.getValue();
+    if(selected!=null&&!selected.isBlank())names.add(selected);
+    List<String> next=List.copyOf(names);
+    if(!box.getItems().equals(next)){box.getItems().setAll(next);box.setValue(selected);}
   }
   private static Slider lipSlider(double min,double max,double value){Slider s=new Slider(min,max,value);s.setMaxWidth(Double.MAX_VALUE);s.setBlockIncrement((max-min)/50);return s;}
   private static VBox lipSliderRow(String title,Slider slider,String format){

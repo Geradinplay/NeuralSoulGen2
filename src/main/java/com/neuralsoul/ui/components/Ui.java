@@ -4,9 +4,11 @@ import javafx.beans.property.BooleanProperty;
 import javafx.geometry.*;
 import javafx.scene.Node;
 import javafx.scene.control.*;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.*;
 
 public final class Ui {
+  private static final double SCROLL_SPEED = 1.2;
   private Ui() {}
 
   public static Label label(String text, String style) {
@@ -72,7 +74,22 @@ public final class Ui {
     s.setMinSize(0, 0);
     s.setHbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
     s.getStyleClass().add("page-scroll");
+    accelerateScroll(s);
     return s;
+  }
+
+  /** Makes wheel/touchpad scrolling 20% faster than the JavaFX default. */
+  public static void accelerateScroll(ScrollPane scroll) {
+    scroll.addEventFilter(ScrollEvent.SCROLL, event -> {
+      if (event.isControlDown() || event.getDeltaY() == 0 || scroll.getContent() == null) return;
+      double overflow = scroll.getContent().getBoundsInLocal().getHeight()
+          - scroll.getViewportBounds().getHeight();
+      if (overflow <= 0) return;
+      double range = scroll.getVmax() - scroll.getVmin();
+      double next = scroll.getVvalue() - event.getDeltaY() * SCROLL_SPEED * range / overflow;
+      scroll.setVvalue(Math.max(scroll.getVmin(), Math.min(scroll.getVmax(), next)));
+      event.consume();
+    });
   }
 
   public static VBox page(String title, String subtitle, Node... nodes) {
