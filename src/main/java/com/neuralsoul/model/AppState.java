@@ -56,6 +56,8 @@ public final class AppState {
   public final MemorySettings memorySettings = new MemorySettings();
   public final ObservableList<Device> devices = FXCollections.observableArrayList();
   public final ObservableList<ModelAssignment> models = FXCollections.observableArrayList();
+  /** Temporary chat draft attachments; never part of persisted profile routes. FX thread only. */
+  public final ObservableList<java.nio.file.Path> chatAttachments = FXCollections.observableArrayList();
 
   /** Single source of truth for all profile-specific configuration. */
   private final EnumMap<Profile, ProfileState> profiles = new EnumMap<>(Profile.class);

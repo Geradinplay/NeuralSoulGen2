@@ -34,6 +34,7 @@ public final class ChatPage extends BorderPane {
 
   private final VBox conversation = new VBox(10);
   private final ScrollPane scroll;
+  private final ChatDropOverlay dropOverlay;
   private final VBox planPanel = new VBox(8);
   private final TextArea planArea = new TextArea();
   private final TextField planFeedback = new TextField();
@@ -62,7 +63,15 @@ public final class ChatPage extends BorderPane {
     setTop(header);
     conversation.setPadding(new Insets(12, 24, 8, 24));
     scroll = Ui.scroll(conversation);
-    setCenter(scroll);
+    StackPane chatCenter = new StackPane(scroll);
+    chatCenter.setMinSize(0, 0);
+    ChatAttachmentRail rail = new ChatAttachmentRail(state, chatCenter);
+    StackPane.setAlignment(rail, Pos.TOP_RIGHT);
+    StackPane.setMargin(rail, new Insets(3, 12, 3, 0));
+    chatCenter.getChildren().add(rail);
+    setCenter(chatCenter);
+    dropOverlay = new ChatDropOverlay(state, this);
+    getChildren().add(dropOverlay);
     buildPlanPanel(state);
     Runnable render =
         () -> {
@@ -168,6 +177,14 @@ public final class ChatPage extends BorderPane {
     render.run();
   }
 
+
+  @Override protected void layoutChildren() {
+    super.layoutChildren();
+    if (dropOverlay != null) {
+      dropOverlay.resizeRelocate(0, 0, getWidth(), getHeight());
+      dropOverlay.toFront();
+    }
+  }
 
   private static FlowPane avatarTags(AppState state, ChatMessage message) {
     FlowPane tags = new FlowPane(6, 5);

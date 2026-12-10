@@ -189,8 +189,8 @@ public final class AppController implements AutoCloseable {
     composer =
         new Composer(
             state,
-            this::send,
-            this::attachFile,
+            this::sendChatDraft,
+            this::attachChatFiles,
             this::newChat,
             this::cancelGeneration,
             this::microphone);
@@ -1005,6 +1005,23 @@ public final class AppController implements AutoCloseable {
     }
   }
 
+  private void attachChatFiles() {
+    if (state.busy.get() || state.recording.get()) return;
+    FileChooser chooser = new FileChooser();
+    chooser.setTitle("Прикрепить файлы к сообщению");
+    var files = chooser.showOpenMultipleDialog(stage);
+    if (files != null) ChatAttachments.add(state.chatAttachments, files);
+  }
+
+  private void sendChatDraft(String message) {
+    if (state.busy.get() || state.recording.get() || !state.systemRunning.get() || pipeline == null) return;
+    var paths = List.copyOf(state.chatAttachments);
+    String request = ChatAttachments.request(message, paths);
+    if (request.isBlank()) return;
+    state.chatAttachments.clear();
+    send(request);
+  }
+
   public void send(String message) {
     if (message == null || message.isBlank() || state.busy.get() || state.recording.get()) return;
     if (!state.systemRunning.get()) {
@@ -1476,6 +1493,7 @@ public final class AppController implements AutoCloseable {
     streamingAnswer.setLength(0);
     responseShown = false;
     state.messages.clear();
+    state.chatAttachments.clear();
     state.busy.set(false);
     state.status.set(saved > 0
         ? "Новый чат · сохранено в память: " + saved + " сообщений"

@@ -34,7 +34,8 @@ public final class Composer extends VBox {
     fresh.setTooltip(new Tooltip("Сохранить текущий контекст в память и начать новый чат"));
     fresh.disableProperty().bind(state.busy.or(state.recording));
     Button clip = Ui.button("", "attach", attach);
-    clip.setTooltip(new Tooltip("Прикрепить файл"));
+    clip.setTooltip(new Tooltip("Прикрепить файлы"));
+    clip.disableProperty().bind(state.busy.or(state.recording));
     ToggleButton voice = Ui.toggle(state.voice);
     voice.setTooltip(new Tooltip("Озвучивать ответы через TTS"));
     Label voiceText = Ui.label("Голос", "muted");
@@ -51,9 +52,9 @@ public final class Composer extends VBox {
     };
     updateSubmit.run();
     state.busy.addListener((o,a,b) -> updateSubmit.run());
-    submit.setOnAction(e -> { if (state.busy.get()) stop.run(); else submit(send); });
+    submit.setOnAction(e -> { if (state.busy.get()) stop.run(); else submit(state, send); });
     submit.disableProperty().bind(state.busy.not().and(state.recording.or(state.systemRunning.not())
-        .or(javafx.beans.binding.Bindings.createBooleanBinding(() -> input.getText().isBlank(), input.textProperty()))));
+        .or(javafx.beans.binding.Bindings.createBooleanBinding(() -> input.getText().isBlank() && state.chatAttachments.isEmpty(), input.textProperty(), state.chatAttachments))));
     Button mic = Ui.button("", "mic", microphone);
     mic.setId("microphone");
     mic.setTooltip(new Tooltip("Начать запись / закончить и отправить"));
@@ -83,7 +84,7 @@ public final class Composer extends VBox {
     getChildren().add(modeRow);
     input.setId("message-input");
     input.getStyleClass().add("chat-message-input");
-    input.setOnAction(e -> { if (!submit.isDisabled() && !state.busy.get()) submit(send); });
+    input.setOnAction(e -> { if (!submit.isDisabled() && !state.busy.get()) submit(state, send); });
     input.disableProperty().bind(state.busy.or(state.recording).or(state.systemRunning.not()));
     input.promptTextProperty().bind(
         javafx.beans.binding.Bindings.when(state.systemRunning)
@@ -96,9 +97,9 @@ public final class Composer extends VBox {
     getChildren().add(inputRow);
   }
 
-  private void submit(Consumer<String> send) {
+  private void submit(AppState state, Consumer<String> send) {
     String message = input.getText().trim();
-    if (!message.isEmpty()) {
+    if (!message.isEmpty() || !state.chatAttachments.isEmpty()) {
       input.clear();
       send.accept(message);
     }
