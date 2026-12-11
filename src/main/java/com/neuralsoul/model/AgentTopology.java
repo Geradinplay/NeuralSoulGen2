@@ -125,7 +125,7 @@ public final class AgentTopology {
   }
 
   public static String modelError(AppState state, Profile p, AgentGraph.Node n) {
-    if (n.kind() == AgentGraph.Node.Kind.FILE_TOOLS || n.kind() == AgentGraph.Node.Kind.COMMAND_TOOLS) return "";
+    if (n.kind() == AgentGraph.Node.Kind.FILE_TOOLS || n.kind() == AgentGraph.Node.Kind.COMMAND_TOOLS || n.kind() == AgentGraph.Node.Kind.VISION) return "";
     if (n.modelKey() == null || n.modelKey().isBlank()) return n.kind() == AgentGraph.Node.Kind.MEMORY ? "" : "Модель не назначена";
     ModelAssignment model = state.models.stream().filter(m -> m.fileName.equals(n.modelKey())).findFirst().orElse(null);
     if (model == null) return "Модель не найдена: " + n.modelKey();

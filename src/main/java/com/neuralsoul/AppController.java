@@ -112,6 +112,14 @@ public final class AppController implements AutoCloseable {
     this.state = state;
     this.backend = backend;
     this.store = store;
+    if (pipeline != null) {
+      pipeline.setScreenCaptureEnabled(state.screenCaptureEnabled.get());
+      state.screenCaptureEnabled.addListener((o,a,b) -> pipeline.setScreenCaptureEnabled(b));
+      pipeline.setScreenVisionAvailable(() -> {
+        var active = runtime.active();
+        return active != null && active.vision().enabled();
+      });
+    }
     avatarRuntime.setLibrary(state.avatarAnimations);
     avatarRuntime.setEmotions(state.avatarEmotions);
     avatarRuntime.setFps(state.avatarFps.get());
@@ -878,6 +886,7 @@ public final class AppController implements AutoCloseable {
           case MEMORY -> "Память";
           case FILE_TOOLS -> "Файлы";
           case COMMAND_TOOLS -> "Схематика";
+          case VISION -> "Зрение";
           default -> "Модели";
         };
         if (node.id().equals(AgentGraph.reasoningId())) page = "Интернет";
@@ -889,6 +898,7 @@ public final class AppController implements AutoCloseable {
             case MAIN -> runtime.isRunning();
             case WEB_SEARCH -> webSearchRuntime.isRunning() && webSearchAgent.isReady();
             case MEMORY -> qdrantRuntime.isRunning() && (node.modelKey().isBlank() || memoryEmbeddingRuntime.isRunning());
+            case VISION -> state.screenCaptureEnabled.get() && runtime.active() != null && runtime.active().vision().enabled();
             case FILE_TOOLS, COMMAND_TOOLS -> pipeline != null && pipeline.isRunning();
             case MODEL_AGENT -> node.id().equals(AgentGraph.reasoningId())
                 ? webReasoningRuntime.isReady()

@@ -184,6 +184,7 @@ public final class ModelArchitectureGraph extends BorderPane {
       toolbar.setManaged(false);
       getChildren().add(toolbar);
 
+      Ui.localScrollOwner(this);
       addEventFilter(ScrollEvent.SCROLL, this::handleZoom);
       addEventFilter(MouseEvent.MOUSE_PRESSED, this::handlePanStart);
       addEventFilter(MouseEvent.MOUSE_DRAGGED, this::handlePanDrag);

@@ -66,7 +66,7 @@ public final class AgentGraphEditor extends BorderPane {
     for (ModelRole r : List.of(ModelRole.GENERAL, ModelRole.WEB_SEARCH, ModelRole.CODING,
         ModelRole.REASONING, ModelRole.COMPUTER_USE)) roles.put(r.title(), r);
     if (fixed) roles.put(existing.role().title(), existing.role());
-    role.getItems().addAll(roles.keySet()); role.getItems().addAll("File Tools", "Command Tools");
+    role.getItems().addAll(roles.keySet()); role.getItems().addAll("File Tools", "Command Tools", "Vision");
     role.setDisable(fixed);
     ComboBox<ModelAssignment> model = new ComboBox<>();
     model.setConverter(new javafx.util.StringConverter<>() {
@@ -140,8 +140,8 @@ public final class AgentGraphEditor extends BorderPane {
     });
     if (dialog.showAndWait().orElse(ButtonType.CANCEL) != apply || (state.systemRunning.get() || state.systemStarting.get())) return;
     String choice = role.getValue();
-    AgentGraph.Node.Kind kind = fixed ? existing.kind() : choice.equals("File Tools") ? AgentGraph.Node.Kind.FILE_TOOLS : choice.equals("Command Tools") ? AgentGraph.Node.Kind.COMMAND_TOOLS : AgentGraph.Node.Kind.MODEL_AGENT;
-    ModelRole selectedRole = roles.getOrDefault(choice, ModelRole.FILE_SEARCH);
+    AgentGraph.Node.Kind kind = fixed ? existing.kind() : choice.equals("File Tools") ? AgentGraph.Node.Kind.FILE_TOOLS : choice.equals("Command Tools") ? AgentGraph.Node.Kind.COMMAND_TOOLS : choice.equals("Vision") ? AgentGraph.Node.Kind.VISION : AgentGraph.Node.Kind.MODEL_AGENT;
+    ModelRole selectedRole = roles.getOrDefault(choice, choice.equals("Vision") ? ModelRole.GENERAL : ModelRole.FILE_SEARCH);
     String id = existing == null ? "CUSTOM:" + UUID.randomUUID() : existing.id();
     String key = roles.containsKey(choice) ? (model.getValue() != null ? model.getValue().fileName : existing == null ? "" : existing.modelKey()) : "";
     if (fixed && model.getValue() != null && !Objects.equals(key, existing.modelKey())) {
@@ -194,7 +194,7 @@ public final class AgentGraphEditor extends BorderPane {
     return cards.values().stream().anyMatch(c -> Math.abs(c.getLayoutX()-x)<184 && Math.abs(c.getLayoutY()-y)<70);
   }
   private static String purpose(AgentGraph.Node node) {
-    return node.kind() == AgentGraph.Node.Kind.COMMAND_TOOLS ? "Command Tools" : node.kind() == AgentGraph.Node.Kind.FILE_TOOLS ? "File Tools" : node.role().title();
+    return node.kind() == AgentGraph.Node.Kind.VISION ? "Vision" : node.kind() == AgentGraph.Node.Kind.COMMAND_TOOLS ? "Command Tools" : node.kind() == AgentGraph.Node.Kind.FILE_TOOLS ? "File Tools" : node.role().title();
   }
   private final Label warning = new Label();
   private Set<String> invalidRoutes = Set.of();
@@ -277,6 +277,7 @@ public final class AgentGraphEditor extends BorderPane {
       AgentGraph.Edge hit = findEdgeAt(event.getX(), event.getY());
       if (hit != null) { chooseEdge(hit); showRouteMenu(hit, canvas, event.getScreenX(), event.getScreenY()); event.consume(); }
     });
+    Ui.localScrollOwner(diagram);
     diagram.addEventFilter(javafx.scene.input.ScrollEvent.SCROLL, event -> {
       if (event.getDeltaY() == 0 || panning || event.isInertia()) return;
       javafx.geometry.Point2D cursor = diagram.sceneToLocal(event.getSceneX(), event.getSceneY());
@@ -539,7 +540,7 @@ public final class AgentGraphEditor extends BorderPane {
     styleDialog(dialog, "Редактирование связи", nodeLabel(edge.sourceId())+" → "+nodeLabel(edge.targetId()));
 
     boolean toolTarget = nodes.stream().anyMatch(node -> node.id().equals(edge.targetId())
-        && (node.kind() == AgentGraph.Node.Kind.FILE_TOOLS || node.kind() == AgentGraph.Node.Kind.COMMAND_TOOLS));
+        && (node.kind() == AgentGraph.Node.Kind.FILE_TOOLS || node.kind() == AgentGraph.Node.Kind.COMMAND_TOOLS || node.kind() == AgentGraph.Node.Kind.VISION));
     ComboBox<AgentGraph.RouteType> type = new ComboBox<>();
     type.getItems().setAll(AgentGraph.RouteType.values()); type.setValue(edge.type.get()); type.setDisable(edge.required.get());
     Label typeHint = new Label(); typeHint.setWrapText(true);

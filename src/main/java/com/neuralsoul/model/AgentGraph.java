@@ -8,7 +8,7 @@ import javafx.collections.*;
 public final class AgentGraph {
   public record Node(String id, String label, String modelKey, ModelRole role, Kind kind, String description, String instruction) {
     public Node(String id, String label, String modelKey, ModelRole role, Kind kind) { this(id, label, modelKey, role, kind, "", ""); }
-    public enum Kind { MAIN, MODEL_AGENT, WEB_SEARCH, MEMORY, FILE_TOOLS, COMMAND_TOOLS }
+    public enum Kind { MAIN, MODEL_AGENT, WEB_SEARCH, MEMORY, FILE_TOOLS, COMMAND_TOOLS, VISION }
     public boolean isModelBacked() { return kind == Kind.MAIN || kind == Kind.MODEL_AGENT; }
   }
 

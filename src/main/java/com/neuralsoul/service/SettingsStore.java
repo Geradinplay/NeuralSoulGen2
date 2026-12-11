@@ -217,6 +217,7 @@ public final class SettingsStore {
     s.vram.set(clamp(getDouble("vram", 24), 0, 28));
     s.ram.set(clamp(getDouble("ram", 48), 0, 64));
     s.threads.set(clamp(getDouble("threads", 8), 1, 12));
+    s.screenCaptureEnabled.set(getBoolean("vision.screenCaptureEnabled", false));
     s.memorySettings.minScore.set(clamp(getDouble("memory.minScore", 0.60), 0, 1));
     s.memorySettings.maxResults.set((int) clamp(getDouble("memory.maxResults", 10), 1, 100));
     s.memorySettings.contextMessages.set((int) clamp(getDouble("memory.contextMessages", 20), 1, 200));
@@ -523,6 +524,7 @@ public final class SettingsStore {
     put("vram", s.vram.get());
     put("ram", s.ram.get());
     put("threads", s.threads.get());
+    put("vision.screenCaptureEnabled", s.screenCaptureEnabled.get());
     put("memory.minScore", s.memorySettings.minScore.get());
     put("memory.maxResults", s.memorySettings.maxResults.get());
     put("memory.contextMessages", s.memorySettings.contextMessages.get());

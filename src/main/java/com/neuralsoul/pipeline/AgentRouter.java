@@ -32,7 +32,7 @@ public final class AgentRouter {
     }
     private String render(String task, String result, String payload, AgentExecutionContext context, boolean data) {
       // Tools consume the protocol payload, not a natural-language prompt.
-      if (target.kind() == AgentGraph.Node.Kind.FILE_TOOLS || target.kind() == AgentGraph.Node.Kind.COMMAND_TOOLS)
+      if (target.kind() == AgentGraph.Node.Kind.FILE_TOOLS || target.kind() == AgentGraph.Node.Kind.COMMAND_TOOLS || target.kind() == AgentGraph.Node.Kind.VISION)
         return Objects.toString(payload, "");
       String template = Objects.toString(edge.inputInstruction(), "").trim();
       Map<String,String> values = Map.of("task", Objects.toString(task, ""), "result", Objects.toString(result, ""),

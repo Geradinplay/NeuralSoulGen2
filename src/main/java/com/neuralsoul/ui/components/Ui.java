@@ -9,6 +9,7 @@ import javafx.scene.layout.*;
 
 public final class Ui {
   private static final double SCROLL_SPEED = 1.2;
+  private static final Object LOCAL_SCROLL_OWNER = new Object();
   private Ui() {}
 
   public static Label label(String text, String style) {
@@ -82,6 +83,7 @@ public final class Ui {
   public static void accelerateScroll(ScrollPane scroll) {
     scroll.addEventFilter(ScrollEvent.SCROLL, event -> {
       if (event.isControlDown() || event.getDeltaY() == 0 || scroll.getContent() == null) return;
+      if (hasLocalScrollOwner(scroll, event)) return;
       double overflow = scroll.getContent().getBoundsInLocal().getHeight()
           - scroll.getViewportBounds().getHeight();
       if (overflow <= 0) return;
@@ -90,6 +92,40 @@ public final class Ui {
       scroll.setVvalue(Math.max(scroll.getVmin(), Math.min(scroll.getVmax(), next)));
       event.consume();
     });
+  }
+
+  /** Marks a custom viewport that handles the wheel itself (for example, zoom). */
+  public static void localScrollOwner(Node node) {
+    node.getProperties().put(LOCAL_SCROLL_OWNER, Boolean.TRUE);
+  }
+
+  /** Parent capture filters must not steal wheel events from nested controls. */
+  private static boolean hasLocalScrollOwner(ScrollPane outer, ScrollEvent event) {
+    Node target = event.getTarget() instanceof Node node ? node : null;
+    if (target == null && event.getPickResult() != null) {
+      target = event.getPickResult().getIntersectedNode();
+    }
+    // Chat message TextAreas are deliberately expanded to their full content height;
+    // their internal skin ScrollPane must not prevent conversation scrolling.
+    for (Node node = target; node != null && node != outer; node = node.getParent()) {
+      if (node instanceof TextArea && node.getStyleClass().contains("chat-text")) {
+        target = node.getParent();
+        break;
+      }
+    }
+    for (Node node = target; node != null && node != outer; node = node.getParent()) {
+      if (Boolean.TRUE.equals(node.getProperties().get(LOCAL_SCROLL_OWNER))
+          || node.getOnScroll() != null
+          || node instanceof ScrollPane
+          || node instanceof ListView<?>
+          || node instanceof TableView<?>
+          || node instanceof TreeView<?>
+          || node instanceof TreeTableView<?>
+          || node instanceof TextArea) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public static VBox page(String title, String subtitle, Node... nodes) {

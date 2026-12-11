@@ -9,6 +9,7 @@ import javafx.beans.property.*;
 import javafx.collections.*;
 
 public final class AppState {
+  public final BooleanProperty screenCaptureEnabled = new SimpleBooleanProperty(false);
   public final StringProperty avatarUri = new SimpleStringProperty("ws://localhost:8001");
   public final IntegerProperty avatarFps = new SimpleIntegerProperty(60);
   public final BooleanProperty avatarIdle = new SimpleBooleanProperty(true);

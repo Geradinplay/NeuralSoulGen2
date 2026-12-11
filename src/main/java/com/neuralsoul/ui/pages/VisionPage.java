@@ -47,14 +47,19 @@ public final class VisionPage extends VBox {
     if (main != null) models.setValue(main);
     else if (!models.getItems().isEmpty()) models.getSelectionModel().selectFirst();
     controls.getChildren().addAll(Ui.label("Настраиваемая модель", "muted"), models, editor);
+    ToggleButton capture = Ui.toggle(state.screenCaptureEnabled);
+    capture.setAccessibleText("Разрешить захват экрана моделью");
+    capture.setOnAction(e -> save.run());
     getChildren().addAll(Ui.label("Зрение", "page-title"),
+        Ui.card("Захват экрана", Ui.row(Ui.label("Разрешить модели делать скриншоты", "body"), Ui.spacer(), capture),
+            notice("Для вызова создайте ноду Vision в разделе «Схематика» и соедините её с Main LLM маршрутом Задача. Скриншот основного монитора передаётся в текущий запрос. При облачной Main LLM изображение отправляется её провайдеру. Отключение запрещает новые захваты.")),
         notice("Нативный анализ изображений основной языковой моделью. Настройки сохраняются отдельно для каждой модели."),
         Ui.card("Текущая Main LLM", overview), Ui.card("Настройки зрения", controls),
         Ui.card("Настроенные модули зрения", configured),
         Ui.card("Как это работает", notice("Для локальной LLM нужен совместимый mmproj. Он загружается только вместе с Main LLM. "
             + "При смене модели путь и настройки сохраняются. Для ChatGPT используется нативный ввод изображений без mmproj."),
             notice("Поддерживаются PNG и JPEG; для ChatGPT также WebP. Максимум 8 изображений, 12 МиБ на файл и 24 МиБ суммарно. "
-                + "Изображения передаются только из вложений текущего сообщения. Остальные файлы по-прежнему передаются как пути.")));
+                + "Изображения передаются из вложений текущего сообщения и разрешённого инструмента Vision. Остальные файлы по-прежнему передаются как пути.")));
     editor.disableProperty().bind(state.systemStarting.or(state.systemRunning));
     refreshEditor();
   }
