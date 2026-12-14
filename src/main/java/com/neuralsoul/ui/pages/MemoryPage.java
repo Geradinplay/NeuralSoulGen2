@@ -260,6 +260,11 @@ public final class MemoryPage extends VBox {
                     (o, oldValue, newValue) ->
                             settings.contextMessages.set(newValue));
 
+    ToggleButton autoSummary = Ui.toggle(settings.summarizeOnContextFull);
+    autoSummary.setAccessibleText("Суммаризация при заполнении контекста");
+    autoSummary.setTooltip(new Tooltip("Сжимать весь диалог при приближении к лимиту токенов"));
+    context.disableProperty().bind(settings.summarizeOnContextFull);
+
     ComboBox<SummaryModelChoice> summarizationModel = new ComboBox<>();
     summarizationModel.setMaxWidth(Double.MAX_VALUE);
     Profile modelProfile = state.activeProfile.get() == null ? Profile.NORMAL : state.activeProfile.get();
@@ -312,13 +317,15 @@ public final class MemoryPage extends VBox {
                             Ui.label(
                                     "Последних сообщений обычного контекста",
                                     "body"),
-                            context),
+                            context,
+                            autoSummary,
+                            Ui.label("Автосуммаризация", "body")),
                     Ui.label(
                             "Модель суммаризации контекста",
                             "body"),
                     summarizationModel,
                     Ui.label(
-                            "Когда сырой контекст перестаёт помещаться, старые пары диалога сжимаются выбранной моделью в rolling summary. Main LLM использует уже запущенную основную модель; другая модель запускается отдельно вместе с системой.",
+                            "Автосуммаризация: лимит сообщений отключён. При заполнении контекста вся история сжимается в одну сводку; текущий запрос сохраняется. Без автосуммаризации действует прежний лимит сообщений. Main LLM использует уже запущенную модель; другая модель запускается отдельно.",
                             "tiny"));
 
     searchSettings

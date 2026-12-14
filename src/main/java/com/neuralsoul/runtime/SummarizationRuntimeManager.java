@@ -251,6 +251,13 @@ public final class SummarizationRuntimeManager implements AutoCloseable {
   }
 
   public synchronized SummarizationTarget active() { return active; }
+  /** Conservative input allowance for summary calls, excluding output and instruction overhead. */
+  public synchronized int summaryInputBudget(int mainContextTokens) {
+    int ctx = active != null && active.config() != null ? active.config().ctxSize() : mainContextTokens;
+    int output = active == null ? 384 : active.maxOutputTokens();
+    return Math.max(128, ctx - output - 384);
+  }
+
   public synchronized boolean isReady() { return client != null && client.isRunning(); }
 
   private void waitUntilReady(Process current, int port, String name) throws Exception {

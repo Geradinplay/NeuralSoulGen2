@@ -167,6 +167,7 @@ public final class AppController implements AutoCloseable {
     sidebar = new Sidebar(this::navigate, this::toggleSystem);
     sidebar.setSystemRunning(pipeline != null && pipeline.isRunning());
     chat = new ChatPage(state);
+    state.memorySettings.summarizeOnContextFull.addListener((o,a,b) -> store.save(state));
     state.showChatAnimations.addListener((o,a,b) -> store.save(state));
     state.showChatExpressions.addListener((o,a,b) -> store.save(state));
     headerSystemButton = Ui.button("Запустить систему", "play", this::toggleSystem);
@@ -699,6 +700,8 @@ public final class AppController implements AutoCloseable {
                 pipeline.setFileSearchMaxVisited(120_000);
                 pipeline.setMainModelKey(mainModelKey);
                 pipeline.setMainContextWindowTokens(config.ctxSize());
+                pipeline.setMainOutputReserve(config.maxOutputTokens());
+                pipeline.setSummarizeOnContextFull(state.memorySettings.summarizeOnContextFull.get());
                 pipeline.setMainParallel(config.parallel());
                 pipeline.setPromptSnapshot(
                     state.personalityPrompt(Profile.NORMAL).get(),
@@ -1062,6 +1065,7 @@ public final class AppController implements AutoCloseable {
           !state.fileRoutes(pendingMemoryProfile).isEmpty());
     }
     pipeline.setContextMessageLimit(state.memorySettings.contextMessages.get());
+    pipeline.setSummarizeOnContextFull(state.memorySettings.summarizeOnContextFull.get());
     state.messages.add(ChatMessage.user(displayText, attachments));
 
     // One response bubble per request. It exists immediately and is reused for

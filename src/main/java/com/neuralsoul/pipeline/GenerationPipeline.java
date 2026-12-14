@@ -77,6 +77,10 @@ public final class GenerationPipeline implements ManagedService {
   private long activeRequestGeneration = -1;
   private String activeRequestText = "";
   private volatile int contextMessageLimit = 20;
+  private volatile boolean summarizeOnContextFull;
+  private volatile int mainOutputReserve = 512;
+  public void setSummarizeOnContextFull(boolean enabled) { summarizeOnContextFull = enabled; }
+  public void setMainOutputReserve(int tokens) { mainOutputReserve = Math.max(128, tokens); }
   private volatile String personalityPrompt = "";
   private volatile String generalPrompt = "";
   private volatile String roleplayPersonalityPrompt = "";
@@ -1534,6 +1538,8 @@ Reply in the user's language.
     // Do not discard ordinary turns here. The next context build rolls old pairs into
     // conversationSummary before removing them. Keep only a very high emergency cap so a
     // pathological interrupted session cannot grow the in-memory list forever.
+    // Token-budget mode never evicts raw messages solely because of their count.
+    if (summarizeOnContextFull) return;
     final int emergencyMaxMessages = 400;
     while (history.size() > emergencyMaxMessages && history.size() >= 2) {
       history.remove(0);
@@ -1634,16 +1640,31 @@ Reply in the user's language.
 
     String system = stableSystem.toString();
     int pairLimit = Math.max(0, contextMessageLimit - contextMessageLimit % 2);
-    int rawHistoryLimit = Math.min(pairLimit, p.historyPairs() * 2);
+    boolean autoSummary = summarizeOnContextFull;
+    int rawHistoryLimit = autoSummary ? Integer.MAX_VALUE : Math.min(pairLimit, p.historyPairs() * 2);
 
     // The configured value is the maximum amount of RAW recent history. Once it would be
     // exceeded, roll a small oldest chunk into the persistent current-chat summary instead
     // of silently forgetting it. Leaving a little headroom avoids a summarization call every turn.
-    compactRawHistoryToLimit(id, rawHistoryLimit);
+    if (!autoSummary) compactRawHistoryToLimit(id, rawHistoryLimit);
 
     List<ConversationTurn> recent = recentHistory(rawHistoryLimit, rawHistoryLimit);
     String memoryBlock = buildAutomaticMemoryBlock(recalledMemories);
-    int budgetTokens = Math.max(128, mainContextWindowTokens - 128);
+    int reserve = autoSummary
+        ? Math.max(128, Math.min(mainOutputReserve, mainContextWindowTokens / 4)) : 128;
+    int budgetTokens = Math.max(128, mainContextWindowTokens - reserve);
+    int summaryThreshold = Math.max(128, (int)(budgetTokens * 0.85));
+    if (autoSummary && !recent.isEmpty()
+        && estimatedPromptTokens(system, conversationSummary, recent, text, "") >= summaryThreshold) {
+      emit(id, PipelineEvent.Type.STATUS, "Суммаризация контекста…");
+      if (!summarizeAllHistory(id)) {
+        throw new IllegalStateException("Не удалось суммаризировать контекст. История сохранена; повторите запрос или проверьте модель суммаризации.");
+      }
+      recent = new ArrayList<>(history);
+      // The first request after compaction contains summary + current user, not recalled raw exchanges.
+      recalledMemories.clear();
+      memoryBlock = "";
+    }
 
     // Qdrant recall is optional context. If the complete prompt is too large, discard the
     // weakest tail memories first rather than sacrificing the user's current message.
@@ -1656,7 +1677,7 @@ Reply in the user's language.
     // If raw conversation still does not fit, merge oldest pairs into the rolling summary.
     // The summary model receives only the previous summary + turns being compressed, never
     // the huge Main system prompt, Qdrant block or agent protocols.
-    while (estimatedPromptTokens(system, conversationSummary, recent, text, memoryBlock) > budgetTokens
+    while (!autoSummary && estimatedPromptTokens(system, conversationSummary, recent, text, memoryBlock) > budgetTokens
         && recent.size() >= 2) {
       int take = Math.min(recent.size(), recent.size() >= 4 ? 4 : 2);
       if (!summarizeOldestHistory(id, take)) break;
@@ -1704,6 +1725,7 @@ Reply in the user's language.
         + " droppedMessages=" + Math.max(0, history.size() - recent.size())
         + " historyPairs=" + p.historyPairs()
         + " contextMessageLimit=" + contextMessageLimit
+        + " autoSummary=" + autoSummary
         + " summaryChars=" + conversationSummary.length()
         + " estimatedTokens=" + estimated + "/" + budgetTokens);
     logMainPrompt(profile, result, recent.size(), memoryBlock.length());
@@ -1737,6 +1759,47 @@ Reply in the user's language.
       take = Math.min(take, history.size());
       if ((take & 1) != 0) take--;
       if (take < 2 || !summarizeOldestHistory(id, take)) return;
+    }
+  }
+
+  /** Atomic full-history compaction. Smaller summarizer windows can use rolling batches. */
+  private boolean summarizeAllHistory(long id) throws InterruptedException {
+    SummarizationRuntimeManager runtime = summarizationRuntime;
+    if (runtime == null || !runtime.isReady()) return false;
+    List<ConversationTurn> snapshot = new ArrayList<>(history);
+    String updated = conversationSummary;
+    try {
+      int inputBudget = runtime.summaryInputBudget(mainContextWindowTokens);
+      int offset = 0;
+      while (offset < snapshot.size()) {
+        check(id);
+        int end = offset;
+        double used = estimateTextTokens(updated) + 96;
+        while (end < snapshot.size()) {
+          double cost = estimateTextTokens(snapshot.get(end).content()) + 16;
+          if (end > offset && used + cost > inputBudget) break;
+          used += cost;
+          end++;
+        }
+        // A single oversized message may still exceed the selected model's context.
+        // Do not discard history if the model rejects the request.
+        String next = runtime.summarize(updated, new ArrayList<>(snapshot.subList(offset, end)));
+        check(id);
+        if (next == null || next.isBlank()) return false;
+        updated = next.strip();
+        offset = end;
+      }
+      check(id);
+      conversationSummary = updated;
+      history.clear();
+      System.out.println("[Context/Summary] full compaction messages=" + snapshot.size()
+          + " summaryChars=" + updated.length());
+      return true;
+    } catch (InterruptedException e) {
+      throw e;
+    } catch (Exception e) {
+      System.out.println("[Context/Summary] full compaction failed; keeping raw history: " + message(e));
+      return false;
     }
   }
 

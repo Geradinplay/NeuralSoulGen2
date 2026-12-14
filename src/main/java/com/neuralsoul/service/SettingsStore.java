@@ -220,6 +220,7 @@ public final class SettingsStore {
     s.screenCaptureEnabled.set(getBoolean("vision.screenCaptureEnabled", false));
     s.memorySettings.minScore.set(clamp(getDouble("memory.minScore", 0.60), 0, 1));
     s.memorySettings.maxResults.set((int) clamp(getDouble("memory.maxResults", 10), 1, 100));
+    s.memorySettings.summarizeOnContextFull.set(getBoolean("memory.summarizeOnContextFull", false));
     s.memorySettings.contextMessages.set((int) clamp(getDouble("memory.contextMessages", 20), 1, 200));
     s.memorySettings.summarizationModel.set(get("memory.summarizationModel", com.neuralsoul.memory.MemorySettings.MAIN_LLM_SUMMARIZER));
 
@@ -527,6 +528,7 @@ public final class SettingsStore {
     put("vision.screenCaptureEnabled", s.screenCaptureEnabled.get());
     put("memory.minScore", s.memorySettings.minScore.get());
     put("memory.maxResults", s.memorySettings.maxResults.get());
+    put("memory.summarizeOnContextFull", s.memorySettings.summarizeOnContextFull.get());
     put("memory.contextMessages", s.memorySettings.contextMessages.get());
     put("memory.summarizationModel", s.memorySettings.summarizationModel.get());
 

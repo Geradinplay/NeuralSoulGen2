@@ -46,12 +46,17 @@ public final class AvatarPage extends VBox {
     fps.setOnAction(e->{if(fps.getValue()!=null){state.avatarFps.set(fps.getValue());runtime.setFps(fps.getValue());save.run();}});
     CheckBox idle=new CheckBox("Idle-анимация");idle.setSelected(state.avatarIdle.get());idle.setOnAction(e->{state.avatarIdle.set(idle.isSelected());runtime.setIdleEnabled(idle.isSelected());save.run();});
     status.setWrapText(true);error.setWrapText(true);values.setWrapText(true);
-    Label connectionError=hint("");
+    styleDiagnostic(error);
+    error.visibleProperty().bind(error.textProperty().isNotEmpty());
+    error.managedProperty().bind(error.visibleProperty());
+    error.textProperty().addListener((o,a,b)->error.setStyle("Анимация сохранена".equals(b)?"-fx-text-fill:#79d9a0;-fx-font-weight:bold;":DIAGNOSTIC_STYLE));
+    Label connectionError=diagnostic("");
     connectionError.setVisible(false);
     connectionError.managedProperty().bind(connectionError.visibleProperty());
     connectionError.visibleProperty().bind(connectionError.textProperty().isNotEmpty());
     HBox.setHgrow(uri,Priority.ALWAYS);
     Label connectionState=Ui.label("","body");connectionState.textProperty().bind(status.textProperty());
+    status.textProperty().addListener((o,a,b)->styleConnectionStatus(status,b));
     VBox connection=new VBox(14,
       Ui.card("VTube Studio",Ui.row(Ui.label("WebSocket API","muted"),Ui.spacer(),connectionState),Ui.label("Адрес сервера","tiny"),
         Ui.row(uri,Ui.button("Подключить","play",()->{try{runtime.connect(uri.getText());save.run();connectionError.setText("");error.setText("");}catch(Exception ex){connectionError.setText(String.valueOf(ex.getMessage()));}}),Ui.button("Отключить","stop",()->{previewing=false;runtime.disconnect();connectionError.setText("");})),connectionError),
@@ -105,7 +110,7 @@ public final class AvatarPage extends VBox {
           animationRows.getChildren().add(Ui.card("",Ui.row(new VBox(4,Ui.label(key,"card-title"),details),Ui.spacer(),
             Ui.button("Воспроизвести","play",()->{try{previewing=false;runtime.playBuiltIn(key);error.setText("");}catch(Exception ex){error.setText(ex.getMessage());}}),
             Ui.button("Редактировать","file",()->{library.setValue(key);loadAnimation(key);tabButtons.get(3).setSelected(true);})))) ;
-        }catch(Exception ex){animationRows.getChildren().add(hint(key+": "+ex.getMessage()));}
+        }catch(Exception ex){animationRows.getChildren().add(diagnostic(key+": "+ex.getMessage()));}
       }
     };
     library.getItems().addListener((javafx.collections.ListChangeListener<String>)change->{refreshLibrary.run();refreshEmotions.run();});
@@ -113,8 +118,8 @@ public final class AvatarPage extends VBox {
       Ui.row(Ui.spacer(),Ui.button("Остановить / сбросить","refresh",()->{previewing=false;runtime.stop();})));
     refreshLibrary.run();
     tabButtons.get(0).setSelected(true);
-    Label libraryWarning=hint("");libraryWarning.textProperty().bind(state.avatarLibraryError);libraryWarning.visibleProperty().bind(libraryWarning.textProperty().isNotEmpty());libraryWarning.managedProperty().bind(libraryWarning.visibleProperty());
-    Label runtimeWarning=hint("");runtimeWarning.textProperty().bind(error.textProperty());runtimeWarning.visibleProperty().bind(error.textProperty().isNotEmpty().and(tabButtons.get(3).selectedProperty().not()));runtimeWarning.managedProperty().bind(runtimeWarning.visibleProperty());
+    Label libraryWarning=diagnostic("");libraryWarning.textProperty().bind(state.avatarLibraryError);libraryWarning.visibleProperty().bind(libraryWarning.textProperty().isNotEmpty());libraryWarning.managedProperty().bind(libraryWarning.visibleProperty());
+    Label runtimeWarning=diagnostic("");runtimeWarning.textProperty().bind(error.textProperty());runtimeWarning.visibleProperty().bind(error.textProperty().isNotEmpty().and(error.textProperty().isNotEqualTo("Анимация сохранена")).and(tabButtons.get(3).selectedProperty().not()));runtimeWarning.managedProperty().bind(runtimeWarning.visibleProperty());
     getChildren().addAll(Ui.row(Ui.label("Аватар","page-title"),Ui.spacer(),status),tabs,new Separator(),libraryWarning,runtimeWarning,tabContent);
     Timeline poll=new Timeline(new KeyFrame(Duration.millis(250),e->{status.setText(runtime.status());StringJoiner join=new StringJoiner("   ");runtime.latest().forEach((k,v)->join.add(k+" = "+String.format(Locale.ROOT,"%.2f",v)));values.setText(join.toString());}));poll.setCycleCount(Animation.INDEFINITE);
     sceneProperty().addListener((o,a,b)->{if(b==null){poll.stop();debounce.stop();}else poll.play();});
@@ -135,7 +140,7 @@ public final class AvatarPage extends VBox {
     refreshChoices.run();
     Button refreshInputs=Ui.button("Обновить входы VTS","refresh",()->runtime.client().refreshInputParameters());
     Slider gain=lipSlider(.5,20,initial.gain()), gate=lipSlider(0,.2,initial.gate()), attack=lipSlider(0,250,initial.attackMs()), release=lipSlider(0,500,initial.releaseMs()), lead=lipSlider(-200,200,initial.leadMs());
-    Label warning=hint("");warning.visibleProperty().bind(warning.textProperty().isNotEmpty());warning.managedProperty().bind(warning.visibleProperty());
+    Label warning=diagnostic("");warning.visibleProperty().bind(warning.textProperty().isNotEmpty());warning.managedProperty().bind(warning.visibleProperty());
     Runnable update=()->{
       boolean spectral=mode.getSelectionModel().getSelectedIndex()==1;
       String open=Objects.toString(openId.getValue(), "").strip(), form=Objects.toString(formId.getValue(), "").strip();
@@ -223,7 +228,7 @@ public final class AvatarPage extends VBox {
           Ui.button("Воспроизвести","play",()->{try{previewing=false;runtime.expression(emotion.file(),emotion.seconds(),emotion.animation());error.setText("");}catch(Exception ex){error.setText(ex.getMessage());}}),
           Ui.button("Редактировать","file",()->{editEmotion(key);refreshEmotions(rows);}),
           Ui.button("Удалить","trash",()->{if(confirmDelete(key)){state.avatarEmotions.remove(key);save.run();refreshEmotions(rows);}}))));
-      }catch(Exception ex){rows.getChildren().add(hint(key+": "+ex.getMessage()));}
+      }catch(Exception ex){rows.getChildren().add(diagnostic(key+": "+ex.getMessage()));}
     });
   }
   private boolean confirmDelete(String key){
@@ -304,7 +309,7 @@ public final class AvatarPage extends VBox {
     refreshIcons.run();
     Button resetIcon = Ui.link("По умолчанию", () -> selectedIcon.set(EmotionIcons.defaultIcon(title.getText().strip())));
     ScrollPane iconScroll = new ScrollPane(iconGrid); iconScroll.setFitToWidth(true); iconScroll.setPrefViewportHeight(155); iconScroll.setMaxHeight(165); iconScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-    Label validation=hint("");Dialog<ButtonType> dialog=new Dialog<>();dialog.setTitle(oldKey==null?"Новая эмоция":"Редактирование эмоции");VBox editor = new VBox(8,Ui.label("Название","tiny"),title,Ui.label("Файл выражения VTube Studio","tiny"),file,hint("Имя существующего файла .exp3.json в модели Live2D."),Ui.label("Длительность, с","tiny"),length,Ui.label("Дополнительная анимация","tiny"),motion,Ui.label("Цвет плашки в чате","tiny"),Ui.row(colorPicker,resetColor),Ui.row(Ui.label("Иконка плашки","tiny"),Ui.spacer(),resetIcon),iconScroll,Ui.label("Предварительный просмотр","tiny"),colorPreview,validation); ScrollPane editorScroll = new ScrollPane(editor); editorScroll.setFitToWidth(true); editorScroll.setPrefViewportHeight(520); dialog.getDialogPane().setContent(editorScroll);dialog.getDialogPane().setPrefWidth(500);dialog.getDialogPane().getButtonTypes().setAll(ButtonType.OK,ButtonType.CANCEL);styleDialog(dialog);
+    Label validation=diagnostic("");validation.visibleProperty().bind(validation.textProperty().isNotEmpty());validation.managedProperty().bind(validation.visibleProperty());Dialog<ButtonType> dialog=new Dialog<>();dialog.setTitle(oldKey==null?"Новая эмоция":"Редактирование эмоции");VBox editor = new VBox(8,Ui.label("Название","tiny"),title,Ui.label("Файл выражения VTube Studio","tiny"),file,hint("Имя существующего файла .exp3.json в модели Live2D."),Ui.label("Длительность, с","tiny"),length,Ui.label("Дополнительная анимация","tiny"),motion,Ui.label("Цвет плашки в чате","tiny"),Ui.row(colorPicker,resetColor),Ui.row(Ui.label("Иконка плашки","tiny"),Ui.spacer(),resetIcon),iconScroll,Ui.label("Предварительный просмотр","tiny"),colorPreview,validation); ScrollPane editorScroll = new ScrollPane(editor); editorScroll.setFitToWidth(true); editorScroll.setPrefViewportHeight(520); dialog.getDialogPane().setContent(editorScroll);dialog.getDialogPane().setPrefWidth(500);dialog.getDialogPane().getButtonTypes().setAll(ButtonType.OK,ButtonType.CANCEL);styleDialog(dialog);
     dialog.getDialogPane().lookupButton(ButtonType.OK).addEventFilter(javafx.event.ActionEvent.ACTION,e->{try{
       String key=title.getText().strip(),path=file.getText().strip();if(key.isEmpty())throw new IllegalArgumentException("Укажите название");if(!Objects.equals(oldKey,key)&&state.avatarEmotions.containsKey(key))throw new IllegalArgumentException("Название уже используется");
       if(path.isBlank())throw new IllegalArgumentException("Укажите файл выражения");if(!path.endsWith(".exp3.json"))path+=".exp3.json";
@@ -312,6 +317,21 @@ public final class AvatarPage extends VBox {
       if(oldKey!=null&&!oldKey.equals(key))state.avatarEmotions.remove(oldKey);state.avatarEmotions.put(key,entry.json());save.run();
     }catch(Exception ex){validation.setText(ex.getMessage());e.consume();}});
     dialog.showAndWait();
+  }
+  private static final String DIAGNOSTIC_STYLE = "-fx-text-fill:#ff6868;-fx-font-weight:bold;-fx-background-color:#29151d;-fx-background-radius:5;-fx-padding:4 7 4 7;";
+  private static void styleDiagnostic(Label label){
+    label.setStyle(DIAGNOSTIC_STYLE);
+    label.setWrapText(true);
+  }
+  private static Label diagnostic(String text){
+    Label label=new Label(text);
+    styleDiagnostic(label);
+    return label;
+  }
+  private static void styleConnectionStatus(Label label,String text){
+    String value=Objects.toString(text,"");
+    boolean problem=value.startsWith("Ошибка")||value.startsWith("VTS:")||value.startsWith("Отключён:")||value.startsWith("Авторизация отклонена")||value.startsWith("Подтвердите доступ");
+    label.setStyle(problem?DIAGNOSTIC_STYLE:"");
   }
   private static Label hint(String text){Label label=Ui.label(text,"muted");label.setWrapText(true);return label;}
   private double duration(){double d=Double.parseDouble(seconds.getText().trim().replace(',','.'));if(!Double.isFinite(d)||d<=0||d>3600)throw new IllegalArgumentException("Длительность: 0–3600 с");return d;}
