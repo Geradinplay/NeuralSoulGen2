@@ -2377,6 +2377,8 @@ Reply in the user's language.
     AgentGraph.Node target = session.require(call.sourceId(), call.targetId(), type).target();
     System.out.println("[GraphRoute] resolved label=" + target.label() + " kind=" + target.kind()
         + " role=" + target.role() + " model=" + target.modelKey());
+    if (target.kind() != AgentGraph.Node.Kind.FILE_TOOLS && target.kind() != AgentGraph.Node.Kind.MAIN)
+      emit(id, PipelineEvent.Type.TOOL_CALL, target.label());
     emit(id, PipelineEvent.Type.THINK_START, target.label());
     try (AgentRouter.Session.ContextScope ignored = session.enterTask(call.task())) {
       String result = callBudget == null
@@ -2609,6 +2611,7 @@ Reply in the user's language.
     String display = call.role() == ModelRole.GENERAL && call.modelKey() != null
         ? generalAgentName(profile, call.modelKey())
         : call.role().title();
+    emit(id, PipelineEvent.Type.TOOL_CALL, display);
     emit(id, PipelineEvent.Type.THINK_START, display);
     System.out.println("[SubAgent] ===== TASK role=" + call.role() + " generation=" + id
         + " profile=" + profile.label() + " modelKey=" + call.modelKey() + " =====\n"
@@ -2856,6 +2859,7 @@ Reply in the user's language.
     if (!hasActiveKind(profile, AgentGraph.Node.Kind.FILE_TOOLS)) return "FILE_TOOL_ERROR: File Tools отключён в схематике";
     String op = call.operation();
     if (op.equals("invalid_json")) return "FILE_TOOL_ERROR: " + call.args().get(0);
+    emit(id, PipelineEvent.Type.TOOL_CALL, "File " + op);
     FileRouteSearchConfig routeConfig;
     synchronized (this) {
       routeConfig = fileRouteSearchConfigs.get(profile == null ? Profile.NORMAL : profile);
@@ -3034,6 +3038,7 @@ Reply in the user's language.
     if (memoryService == null || ms == null || query == null || query.isBlank()) return List.of();
 
     try {
+      emit(requestId, PipelineEvent.Type.TOOL_CALL, "Memory Search");
       emit(requestId, PipelineEvent.Type.THINK_START, "Ищу в долговременной памяти…");
       List<MemoryRecord> found =
           memoryService.searchDeep(query, ms.maxResults.get(), ms.minScore.get());

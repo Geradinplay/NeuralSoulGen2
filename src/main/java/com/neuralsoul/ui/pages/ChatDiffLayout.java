@@ -7,17 +7,22 @@ import java.util.*;
 /** Presentation-only association; streaming replacements keep their list position. */
 final class ChatDiffLayout {
   record Layout(Map<Integer, List<ChatMessage>> attachments, Set<Integer> embedded) {}
-  record Part(String text, boolean diff) {}
+  record Part(String text, boolean diff, boolean activity) {
+    Part(String text, boolean diff) { this(text, diff, false); }
+  }
 
   /** New replies own their ordered changes; legacy grouping below is only a fallback. */
-  static List<Part> timeline(ChatMessage message) {
+  static List<Part> timeline(ChatMessage message) { return timeline(message, true); }
+
+  static List<Part> timeline(ChatMessage message, boolean showActivities) {
     if (message.inlineDiffs().isEmpty()) return List.of(new Part(message.text(), false));
     List<Part> parts = new ArrayList<>();
     int from = 0;
     for (ChatMessage.InlineDiff change : message.inlineDiffs()) {
+      if (change.activity() && !showActivities) continue;
       String before = message.text().substring(from, change.offset()).strip();
       if (!before.isEmpty()) parts.add(new Part(before, false));
-      parts.add(new Part(change.diff(), true));
+      parts.add(new Part(change.diff(), !change.activity(), change.activity()));
       from = change.offset();
     }
     String after = message.text().substring(from).strip();

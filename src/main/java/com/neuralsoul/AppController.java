@@ -168,6 +168,7 @@ public final class AppController implements AutoCloseable {
     sidebar.setSystemRunning(pipeline != null && pipeline.isRunning());
     chat = new ChatPage(state);
     state.memorySettings.summarizeOnContextFull.addListener((o,a,b) -> store.save(state));
+    state.showChatToolCalls.addListener((o,a,b) -> store.save(state));
     state.showChatAnimations.addListener((o,a,b) -> store.save(state));
     state.showChatExpressions.addListener((o,a,b) -> store.save(state));
     headerSystemButton = Ui.button("Запустить систему", "play", this::toggleSystem);
@@ -287,6 +288,7 @@ public final class AppController implements AutoCloseable {
                         state.activeAgent.set(type);
                         state.status.set(type.displayName());
                       }
+                      case TOOL_CALL -> updateStreamingReply(ensureStreamingReply().appendActivity(event.text()));
                       case THINK_START -> {
                         memoryAgentActive = true;
                         memoryAgentVisibleSinceNanos = System.nanoTime();

@@ -19,6 +19,7 @@ public record PipelineEvent(long generation, Type type, String text,
     THINK_START,
     THINK_END,
     FILE_DIFF,
+    TOOL_CALL,
     /** Development mode: a plan proposal that waits for user approval in the chat UI. */
     PLAN
   }

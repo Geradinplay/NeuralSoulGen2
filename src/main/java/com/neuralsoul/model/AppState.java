@@ -17,6 +17,7 @@ public final class AppState {
       new SimpleObjectProperty<>(com.neuralsoul.service.audio.LipSyncService.Config.defaults());
   public final Map<String,String> avatarAnimations = new LinkedHashMap<>();
   public final ObservableMap<String,String> avatarEmotions = FXCollections.observableMap(new LinkedHashMap<>());
+  public final BooleanProperty showChatToolCalls = new SimpleBooleanProperty(false);
   public final BooleanProperty showChatAnimations = new SimpleBooleanProperty(true);
   public final BooleanProperty showChatExpressions = new SimpleBooleanProperty(true);
   public final StringProperty avatarLibraryError = new SimpleStringProperty("");

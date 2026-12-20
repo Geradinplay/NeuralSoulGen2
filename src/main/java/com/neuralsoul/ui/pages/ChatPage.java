@@ -43,7 +43,9 @@ public final class ChatPage extends BorderPane {
     CheckMenuItem expressions = new CheckMenuItem("Отображать вызванные эмоции");
     animations.selectedProperty().bindBidirectional(state.showChatAnimations);
     expressions.selectedProperty().bindBidirectional(state.showChatExpressions);
-    display.getItems().addAll(animations, expressions);
+    CheckMenuItem toolCalls = new CheckMenuItem("Отображать вызовы инструментов");
+    toolCalls.selectedProperty().bindBidirectional(state.showChatToolCalls);
+    display.getItems().addAll(animations, expressions, toolCalls);
     display.getStyleClass().add("chat-display-menu");
     display.setMinHeight(34);
     display.setPopupSide(Side.BOTTOM);
@@ -80,7 +82,7 @@ public final class ChatPage extends BorderPane {
             if (diffLayout.embedded().contains(messageIndex)) continue;
             ChatMessage m = state.messages.get(messageIndex);
             boolean thinking = "Think".equals(m.author());
-            Node body = "File Diff".equals(m.author()) ? diffBlock(m.text()) : renderReplyTimeline(m, thinking);
+            Node body = "File Diff".equals(m.author()) ? diffBlock(m.text()) : renderReplyTimeline(m, thinking, state.showChatToolCalls.get());
             String author = m.author() == null || m.author().isBlank() ? "Generating" : m.author();
             if ("Nina".equals(author)) author = state.displayName();
             boolean userMessage = "Вы".equals(m.author());
@@ -171,6 +173,7 @@ public final class ChatPage extends BorderPane {
           }
         });
     state.assistantDisplayName.addListener((o, a, b) -> render.run());
+    state.showChatToolCalls.addListener((o,a,b)->render.run());
     state.showChatAnimations.addListener((o,a,b)->render.run());
     state.showChatExpressions.addListener((o,a,b)->render.run());
     state.lightTheme.addListener((o,a,b)->render.run());
@@ -424,13 +427,19 @@ public final class ChatPage extends BorderPane {
   }
 
   /** Text and actual file changes share the same message bubble in chronological order. */
-  private static Node renderReplyTimeline(ChatMessage message, boolean thinking) {
-    if (message.inlineDiffs().isEmpty()) return renderMessage(message.text(), thinking);
+  private static Node renderReplyTimeline(ChatMessage message, boolean thinking, boolean showActivities) {
+    if (message.inlineDiffs().stream().noneMatch(d -> !d.activity() || showActivities))
+      return renderMessage(message.text(), thinking);
     VBox timeline = new VBox(10);
     timeline.setMinWidth(0);
     timeline.setFillWidth(true);
-    for (ChatDiffLayout.Part part : ChatDiffLayout.timeline(message)) {
-      if (!part.diff()) {
+    for (ChatDiffLayout.Part part : ChatDiffLayout.timeline(message, showActivities)) {
+      if (part.activity()) {
+        Label activity = Ui.label("Tool called: " + part.text(), "muted");
+        activity.setWrapText(true);
+        activity.setStyle("-fx-border-color: -fx-text-base-color; -fx-border-radius: 7; -fx-background-radius: 7; -fx-padding: 4 10; -fx-font-size: 11px;");
+        timeline.getChildren().add(activity);
+      } else if (!part.diff()) {
         timeline.getChildren().add(renderMessage(part.text(), thinking));
       } else {
         VBox inlineDiff = new VBox(6, Ui.label("File Diff", "card-title"), diffBlock(part.text()));
