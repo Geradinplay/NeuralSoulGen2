@@ -1,6 +1,8 @@
 package com.neuralsoul.ui.pages;
 
 import com.neuralsoul.config.ConfigLocator;
+import com.neuralsoul.config.TtsConfig;
+import java.util.function.Consumer;
 import com.neuralsoul.config.SpeechGenerationSettingsStore;
 import com.neuralsoul.config.SpeechGenerationSettingsStore.Common;
 import com.neuralsoul.config.SpeechGenerationSettingsStore.Cosy;
@@ -134,9 +136,9 @@ public final class SpeechGenerationPage extends VBox {
   private final java.util.concurrent.atomic.AtomicBoolean testInProgress = new java.util.concurrent.atomic.AtomicBoolean();
   private final Path workingDirectory = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
 
-  public SpeechGenerationPage(AppState state, ConfigLocator configLocator) {
+  public SpeechGenerationPage(AppState state, ConfigLocator configLocator, Consumer<String> speak) {
     super(12);
-    setPadding(new Insets(12, 4, 24, 4));
+    setPadding(new Insets(18));
     setMaxWidth(Double.MAX_VALUE);
     setMinWidth(0);
     this.state = state;
@@ -212,6 +214,19 @@ public final class SpeechGenerationPage extends VBox {
         testText, test, wrap("Тест запускает и держит zonos3-server.exe в памяти. "
             + "Логи процесса: logs/tts-zonos3.log"));
 
+    // Preserve the former VoicePage test of the configured TTS service.
+    TtsConfig tts = configLocator.tts();
+    Label ttsStatus = Ui.label("", "body");
+    ttsStatus.textProperty().bind(state.ttsStatus);
+    Label ttsInfo = wrap("Запасной TTS (используется, если ZONOS3 выключен) — Модель: "
+        + display(tts.model()) + "   ·   Voice: " + display(tts.voice())
+        + "   ·   Protocol: " + tts.protocol()
+        + "   ·   Endpoint: " + tts.endpoint().baseUrl() + tts.endpoint().path());
+    TextField ttsText = new TextField("Привет! Я Нина, твой локальный помощник.");
+    Button ttsTest = Ui.button("Проверить TTS", "voice", () -> speak.accept(ttsText.getText()));
+    ttsTest.disableProperty().bind(state.busy);
+    VBox serviceTest = Ui.card("Проверка подключённого TTS", ttsStatus, ttsInfo, ttsText, ttsTest);
+
     Button save = Ui.button("Сохранить настройки TTS", "tasks", this::save);
     Button restore = Ui.button("Вернуть стандартные значения в полях", "refresh", () -> {
       loadToControls(Settings.defaults());
@@ -222,12 +237,12 @@ public final class SpeechGenerationPage extends VBox {
     buttons.setMinWidth(0);
 
     Node tabs = voiceTabs(
-        new VoiceTab("Основные настройки", page(cosyRuntime, speechMode, cosyServer, testing, buttons, feedback)),
+        new VoiceTab("Основные настройки", page(cosyRuntime, speechMode, cosyServer, testing, serviceTest, buttons, feedback)),
         new VoiceTab("Продвинутые настройки", page(levelerAdvanced, speakingRateAdvanced, modelAdvanced, input, output)),
         new VoiceTab("Голосовые embeddings", page(voicePrompts)));
     VBox.setVgrow(tabs, Priority.ALWAYS);
     getChildren().addAll(
-        Ui.label("Генерация речи · ZONOS3-Mini", "section-title"),
+        Ui.label("Генерация речи · ZONOS3-Mini", "page-title"),
         wrap("ZONOS3-Mini · русский локальный TTS · LLM → очередь фраз → плеер"),
         tabs);
     // The Models page owns this switch. The model selector reacts immediately when it changes.
@@ -813,7 +828,7 @@ public final class SpeechGenerationPage extends VBox {
   }
 
   /**
-   * The sidebar recreates VoiceHubPage on every visit. All switches and choices
+   * Settings must persist between sessions. All switches and choices
    * therefore have to be saved immediately; text edits are debounced to avoid
    * writing a properties file for each keystroke.
    */
@@ -1199,6 +1214,10 @@ public final class SpeechGenerationPage extends VBox {
   private static double decimal(TextField f) {
     return Double.parseDouble(value(f).replace(',', '.'));
   }
+  private static String display(String value) {
+    return value == null || value.isBlank() ? "—" : value;
+  }
+
   private static Label wrap(String text) {
     Label label = Ui.label(text, "muted");
     label.setWrapText(true);

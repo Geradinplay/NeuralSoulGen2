@@ -15,7 +15,7 @@ import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.util.StringConverter;
 
-/** Voice control center split into basic, advanced, testing and information tabs. */
+/** Speech recognition settings: microphone, Whisper, tests and information. */
 public final class VoicePage extends VBox {
   private final AppState state;
   private final ConfigLocator configs;
@@ -40,7 +40,6 @@ public final class VoicePage extends VBox {
       ConfigLocator configs,
       Consumer<DoubleConsumer> toggleMonitor,
       Consumer<Consumer<String>> wavTest,
-      Consumer<String> speak,
       Consumer<SttConfig> saveStt) {
     super(14);
     this.state = state;
@@ -51,7 +50,7 @@ public final class VoicePage extends VBox {
       saveStt.accept(cfg);
       refreshInformation();
     });
-    setPadding(new Insets(12, 4, 20, 4));
+    setPadding(new Insets(18));
 
     SttConfig c = configs.stt();
     loadListener(c);
@@ -60,11 +59,11 @@ public final class VoicePage extends VBox {
     Node tabs = voiceTabs(
         new VoiceTab("Основное", mainTab()),
         new VoiceTab("Продвинутые настройки", advancedTab()),
-        new VoiceTab("Тестирование", testingTab(wavTest, speak)),
+        new VoiceTab("Тестирование", testingTab(wavTest)),
         new VoiceTab("Информация", informationTab()));
 
     VBox.setVgrow(tabs, Priority.ALWAYS);
-    getChildren().addAll(Ui.label("Распознавание речи · Whisper", "section-title"), tabs);
+    getChildren().addAll(Ui.label("Распознавание речи · Whisper", "page-title"), tabs);
     refreshInformation();
   }
 
@@ -81,7 +80,7 @@ public final class VoicePage extends VBox {
         wrap("Выбранный микрофон используется записью и тестированием. "
             + "Устройство вывода используется TTS и прямым мониторингом микрофона."));
 
-    return page(voiceMode, startup, audio, Ui.card("Модель и устройство Whisper", whisperPane));
+    return page(startup, voiceMode, audio, Ui.card("Модель и устройство Whisper", whisperPane));
   }
 
   private VBox voiceModeCard() {
@@ -136,8 +135,7 @@ public final class VoicePage extends VBox {
   }
 
   private Node testingTab(
-      Consumer<Consumer<String>> wavTest,
-      Consumer<String> speak) {
+      Consumer<Consumer<String>> wavTest) {
     Button monitor = Ui.button("Начать проверку микрофона", "mic", () -> {
       if (!state.microphoneMonitor.get()) waveform.clear();
       toggleMonitor.accept(level -> {
@@ -162,26 +160,14 @@ public final class VoicePage extends VBox {
     Button wav = Ui.button("Выбрать WAV и распознать", "file", () -> wavTest.accept(text -> wavResult.setText(text)));
     wav.disableProperty().bind(state.busy.or(state.recording));
 
-    TtsConfig tts = configs.tts();
-    Label ttsInfo = wrap("Запасной TTS (используется, если ZONOS3 выключен) — Модель: "
-        + display(tts.model()) + "   ·   Voice: " + display(tts.voice())
-        + "   ·   Protocol: " + tts.protocol()
-        + "   ·   Endpoint: " + tts.endpoint().baseUrl() + tts.endpoint().path());
-    TextField ttsText = new TextField("Привет! Я Нина, твой локальный помощник.");
-    Button ttsTest = Ui.button("Проверить TTS", "voice", () -> speak.accept(ttsText.getText()));
-    ttsTest.disableProperty().bind(state.busy);
-
     return page(
         Ui.card("Проверка микрофона", monitor, micLevel, waveform, monitorHint),
-        Ui.card("Проверка WAV → текст", wav, wavResult),
-        Ui.card("Проверка TTS", ttsInfo, ttsText, ttsTest));
+        Ui.card("Проверка WAV → текст", wav, wavResult));
   }
 
   private Node informationTab() {
     Label sttStatus = Ui.label("", "body");
     sttStatus.textProperty().bind(state.sttStatus);
-    Label ttsStatus = Ui.label("", "body");
-    ttsStatus.textProperty().bind(state.ttsStatus);
     Button refresh = Ui.button("Обновить информацию", "refresh", () -> {
       whisperPane.refreshFromConfig();
       refreshAudioDevices();
@@ -189,16 +175,15 @@ public final class VoicePage extends VBox {
     });
 
     return page(
-        Ui.card("Состояние голосовых сервисов",
-            infoRow("Whisper / STT", sttStatus),
-            infoRow("TTS", ttsStatus)),
+        Ui.card("Состояние распознавания речи",
+            infoRow("Whisper / STT", sttStatus)),
         Ui.card("Текущая конфигурация", infoInput, infoOutput, infoWhisper, refresh),
         Ui.card("Где хранятся настройки",
             wrap("Whisper: " + configs.directory().resolve("stt.properties")),
             wrap("Микрофон и устройство вывода: " + configs.directory().resolve("gui.properties"))),
         Ui.card("О голосовом тракте",
             wrap("Микрофон → запись → Whisper STT → Main LLM → TTS → выбранное устройство вывода."),
-            wrap("Whisper запускается отдельным процессом. Выбор CPU/GPU, изоляция, threads/processors, runtime, decoding и VAD находятся внутри вкладки «Голос».")));
+            wrap("Whisper запускается отдельным процессом. Выбор CPU/GPU, изоляция, threads/processors, runtime, decoding и VAD находятся внутри вкладки «Распознавание речи».")));
   }
 
   private Node audioDeviceGrid() {
@@ -353,5 +338,4 @@ public final class VoicePage extends VBox {
   private static Label wrap(String text) { Label l = Ui.label(text, "muted"); l.setWrapText(true); l.setMaxWidth(Double.MAX_VALUE); return l; }
   private static int i(TextField f) { return Integer.parseInt(f.getText().strip()); }
   private static double d(TextField f) { return Double.parseDouble(f.getText().strip().replace(',', '.')); }
-  private static String display(String v) { return v == null || v.isBlank() ? "—" : v; }
 }

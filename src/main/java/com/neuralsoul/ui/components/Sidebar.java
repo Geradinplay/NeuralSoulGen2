@@ -7,7 +7,7 @@ import javafx.scene.control.*;
 import javafx.scene.layout.*;
 
 public final class Sidebar extends VBox {
-  private static final double EXPANDED_WIDTH = 170;
+  private static final double EXPANDED_WIDTH = 200;
   // The existing navigation button height is the base for both compact dimensions.
   private static final double COMPACT_BUTTON_HEIGHT = 36;
   private static final double SIDE_PADDING = 10;
@@ -35,13 +35,17 @@ public final class Sidebar extends VBox {
       {"Память", "memory"},
       {"Интернет", "globe"},
       {"Зрение", "vision"},
-      {"Голос", "voice"},
+      {"Генерация речи", "voice"},
+      {"Распознавание речи", "mic"},
       {"Модели", "layers"},
       {"Аватар", "spark"},
       {"Персонализация", "settings"}
     };
     for (String[] item : items) {
       Button b = Ui.button(item[0], item[1], () -> navigate.accept(item[0]));
+      if ("Генерация речи".equals(item[0]) || "Распознавание речи".equals(item[0])) {
+        b.setWrapText(true);
+      }
       b.setTooltip(new Tooltip(item[0]));
       b.setAccessibleText(item[0]);
       b.setMaxWidth(Double.MAX_VALUE);

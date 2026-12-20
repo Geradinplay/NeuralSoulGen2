@@ -15,7 +15,8 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
-/** Two distinct voice sections; Whisper page remains self-contained. */
+/** Legacy compatibility wrapper; sidebar navigation now uses the pages directly. */
+@Deprecated
 public final class VoiceHubPage extends VBox {
   private enum Section { STT, TTS }
   private final EnumMap<Section, Node> pages = new EnumMap<>(Section.class);
@@ -34,8 +35,8 @@ public final class VoiceHubPage extends VBox {
     host.setMinWidth(0);
     host.setMaxWidth(Double.MAX_VALUE);
 
-    pages.put(Section.STT, new VoicePage(state, configs, toggleMonitor, wavTest, speak, saveStt));
-    pages.put(Section.TTS, new SpeechGenerationPage(state, configs));
+    pages.put(Section.STT, new VoicePage(state, configs, toggleMonitor, wavTest, saveStt));
+    pages.put(Section.TTS, new SpeechGenerationPage(state, configs, speak));
 
     HBox navigation = new HBox(8);
     navigation.setMaxWidth(Double.MAX_VALUE);

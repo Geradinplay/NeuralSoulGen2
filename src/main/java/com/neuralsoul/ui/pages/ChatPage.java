@@ -558,16 +558,29 @@ public final class ChatPage extends BorderPane {
 
     TextFlow codeFlow = highlightedCode(clean, lang);
     codeFlow.setLineSpacing(1.5);
-    UiStyles.codeFlow(codeFlow);
+    // TextFlow hitTest/rangeShape in JavaFX 17 do not account for its padding.
+    // Keep the selectable text at (0,0) and put the visual padding on its parent.
+    codeFlow.setPadding(Insets.EMPTY);
     SelectableTextFlow.install(codeFlow);
+    StackPane codeContent = new StackPane(codeFlow);
+    codeContent.setAlignment(Pos.TOP_LEFT);
+    codeContent.setPadding(new Insets(10, 12, 10, 12));
+    UiStyles.codeFlow(codeContent);
 
-    ScrollPane codeScroll = new ScrollPane(codeFlow);
-    codeScroll.setFitToHeight(true);
+    ScrollPane codeScroll = new ScrollPane(codeContent);
+    codeScroll.setFitToHeight(false);
     codeScroll.setFitToWidth(false);
     codeScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
     codeScroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
-    int rows = Math.max(2, Math.min(20, clean.split("\\R", -1).length));
-    codeScroll.setPrefHeight(24 + rows * 19);
+
+    // Size the viewport from the actual monospace line height rather than
+    // reserving two or more rows for a one-line command. Cap long snippets.
+    Text line = new Text("Ag");
+    line.setFont(javafx.scene.text.Font.font("Consolas", 12));
+    double lineHeight = Math.ceil(line.getLayoutBounds().getHeight());
+    double maxHeight = 20 + 20 * lineHeight + 19 * codeFlow.getLineSpacing();
+    double contentHeight = Math.max(20 + lineHeight, Math.ceil(codeContent.prefHeight(-1)));
+    codeScroll.setPrefViewportHeight(Math.min(contentHeight, maxHeight));
     codeScroll.setMaxWidth(Double.MAX_VALUE);
     UiStyles.codeScroll(codeScroll);
 
@@ -602,6 +615,8 @@ public final class ChatPage extends BorderPane {
 
   private static void addCodeText(TextFlow flow, String value, String color) {
     Text text = new Text(value);
+    // Use the same font before the first CSS pass, so prefHeight is accurate.
+    text.setFont(javafx.scene.text.Font.font("Consolas", 12));
     UiStyles.codeToken(text, color);
     flow.getChildren().add(text);
   }

@@ -51,6 +51,8 @@ final class NavigationController {
   private ScrollPane internetScroll;
   private ModelsHubPage modelsHub;
   private ScrollPane modelsScroll;
+  private ScrollPane speechGenerationScroll;
+  private ScrollPane speechRecognitionScroll;
   NavigationController(AppState state, SettingsStore store, MemoryService memory, Sidebar sidebar, BorderPane content, ChatPage chat, com.neuralsoul.avatar.AvatarRuntime avatarRuntime, VoiceInputController voiceInput, GenerationPipeline pipeline, ModelRuntimeManager runtime, WebSearchRuntimeManager webSearchRuntime, WebSearchAgent webSearchAgent, QdrantRuntimeManager qdrantRuntime, MemoryEmbeddingRuntimeManager memoryEmbeddingRuntime, WebReasoningRuntimeManager webReasoningRuntime, GeneralAgentRuntimeManager generalAgentRuntime, FileController files, Runnable clearWebSearchHistory, java.util.function.Consumer<String> speakTest) {
     this.state = state;
     this.store = store;
@@ -141,12 +143,12 @@ final class NavigationController {
     }
     try {
       boolean enabled = store.configs().stt().runtimeEnabled();
-      result.add(new DashboardPage.ServiceView("STT", "Whisper", dashboardStatus(enabled,state.sttStatus.get(),starting,running,true), "Голос"));
-    } catch (Exception ex) { result.add(new DashboardPage.ServiceView("STT", "Ошибка конфигурации", "Error", "Голос")); }
+      result.add(new DashboardPage.ServiceView("STT", "Whisper", dashboardStatus(enabled,state.sttStatus.get(),starting,running,true), "Распознавание речи"));
+    } catch (Exception ex) { result.add(new DashboardPage.ServiceView("STT", "Ошибка конфигурации", "Error", "Распознавание речи")); }
     try {
       boolean enabled = new com.neuralsoul.config.SpeechGenerationSettingsStore(store.configs().directory()).load().common().enabled();
-      result.add(new DashboardPage.ServiceView("TTS", "Генерация речи", dashboardStatus(enabled,state.ttsStatus.get(),starting,running,true), "Голос"));
-    } catch (Exception ex) { result.add(new DashboardPage.ServiceView("TTS", "Ошибка конфигурации", "Error", "Голос")); }
+      result.add(new DashboardPage.ServiceView("TTS", "Генерация речи", dashboardStatus(enabled,state.ttsStatus.get(),starting,running,true), "Генерация речи"));
+    } catch (Exception ex) { result.add(new DashboardPage.ServiceView("TTS", "Ошибка конфигурации", "Error", "Генерация речи")); }
     String avatar = avatarRuntime.status();
     result.add(new DashboardPage.ServiceView("Аватар", "VTube Studio · " + avatar, avatar.equals("Подключён и авторизован") ? "Running" : avatar.startsWith("Ошибка") || avatar.contains("отклонена") ? "Error" : avatar.startsWith("Подключение") || avatar.startsWith("Авторизация") || avatar.startsWith("Подтвердите") ? "Starting" : "Offline", "Аватар"));
     return java.util.List.copyOf(result);
@@ -161,6 +163,11 @@ final class NavigationController {
   }
 
   public void navigate(String name) {
+    // Legacy navigation calls to the former Voice hub still open recognition.
+    if ("Голос".equals(name)) {
+      navigate("Распознавание речи");
+      return;
+    }
     sidebar.select("Файлы".equals(name) ? "Память" :
         "LoRA".equals(name) ? "Модели" : name);
     switch (name) {
@@ -219,12 +226,18 @@ final class NavigationController {
         content.setCenter(memoryScroll);
       }
       case "Зрение" -> content.setCenter(Ui.scroll(new VisionPage(state, () -> store.save(state))));
-      case "Голос" ->
-          content.setCenter(
-              Ui.scroll(
-                  new VoiceHubPage(
-                      state, store.configs(), voiceInput::toggleMicrophoneMonitor,
-                      voiceInput::transcribeFileForVoicePage, speakTest, voiceInput::saveSttSettings)));
+      case "Генерация речи" -> {
+        if (speechGenerationScroll == null)
+          speechGenerationScroll = Ui.scroll(new SpeechGenerationPage(state, store.configs(), speakTest));
+        content.setCenter(speechGenerationScroll);
+      }
+      case "Распознавание речи" -> {
+        if (speechRecognitionScroll == null)
+          speechRecognitionScroll = Ui.scroll(new VoicePage(
+              state, store.configs(), voiceInput::toggleMicrophoneMonitor,
+              voiceInput::transcribeFileForVoicePage, voiceInput::saveSttSettings));
+        content.setCenter(speechRecognitionScroll);
+      }
       default ->
           content.setCenter(
               Ui.scroll(
