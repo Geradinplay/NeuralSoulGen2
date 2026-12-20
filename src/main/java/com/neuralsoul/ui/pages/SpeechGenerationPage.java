@@ -66,7 +66,7 @@ public final class SpeechGenerationPage extends VBox {
   private static final Option CHUNKS = new Option(SpeechGenerationSettingsStore.CHUNKS,
       "Чанки текста · предложения/паузы");
   private static final Option INCREMENTAL = new Option(SpeechGenerationSettingsStore.INCREMENTAL,
-      "Непрерывный поток LLM → очередь фраз");
+      "Непрерывный поток LLM → одна TTS-сессия");
 
   private final SpeechGenerationSettingsStore store;
   private final AppState state;
@@ -186,10 +186,10 @@ public final class SpeechGenerationPage extends VBox {
             "Min-p", minP,
             "Repetition window", repetitionWindow,
             "Repetition penalty", repetitionPenalty,
-            "Max tokens", chunkTokens,
+            "Max tokens · вся сессия", chunkTokens,
             "Silence prefill frames", silencePrefill,
             "Seed", seed,
-            "Эмоция (пусто = выкл)", emotion,
+            "Эмоция всего ответа (пусто = выкл)", emotion,
             "Сила эмоции", emotionDose),
         volumeLeveling,
         wrap("Стандартный профиль повторяет проверенные настройки: happy 0.3, silence prefill 5, "
@@ -649,8 +649,8 @@ public final class SpeechGenerationPage extends VBox {
   private void updateTextHint() {
     Option value = textMode.getValue();
       textHint.setText(value != null && SpeechGenerationSettingsStore.INCREMENTAL.equals(value.id())
-        ? "Потоковый режим: законченные фразы поступают в ZONOS3 ещё во время генерации ответа LLM."
-        : "Чанк-режим: озвучивание начинается после получения и подтверждения полного ответа LLM.");
+        ? "Одна TTS-сессия: APPEND во время генерации LLM, автоматический END после её завершения; Стоп отправляет STOP."
+        : "Подтверждённый ответ озвучивается одной TTS-сессией. Размеры чанков задают APPEND-пакеты, а не отдельные генерации.");
   }
 
   private HBox withFilePicker(TextField field, String title, String... patterns) {

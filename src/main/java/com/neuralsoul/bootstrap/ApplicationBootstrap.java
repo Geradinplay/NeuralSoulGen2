@@ -42,7 +42,7 @@ public final class ApplicationBootstrap {
             .findFirst().orElse(0L);
         choices.add(new com.neuralsoul.service.tts.TtsDevice(
             gpu.index(), gpu.name(), gpu.vendor(),
-            freeGpuVram > 0 ? freeGpuVram : gpu.totalVramBytes(), enabled, gpu.id()));
+            freeGpuVram > 0 ? freeGpuVram : gpu.totalVramBytes(), enabled, gpu.id(), gpu.pciBusId()));
       }
       return java.util.List.copyOf(choices);
     });

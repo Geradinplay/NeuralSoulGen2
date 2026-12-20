@@ -135,7 +135,7 @@ The `runtime/data/qdrant_storage/` directory contains the persistent long-term m
 
 ## ZONOS3-Mini
 
-NeuralSoul uses the local `/v2/generate` endpoint, Russian language conditioning, and speaker embeddings. The original WAV file is required only when creating a voice:
+NeuralSoul uses the local native session API (`/v2/sessions` and SSE), Russian language conditioning, and speaker embeddings. The legacy WAV conversion method still uses `/v2/generate`. The original WAV file is required only when creating a voice:
 
 ```text
 WAV → runtime/zonos3/spk-encoder-cli.exe
@@ -144,7 +144,30 @@ WAV → runtime/zonos3/spk-encoder-cli.exe
 
 The WAV file is not required for subsequent speech synthesis. An `.embedding.npy` file cannot be decoded back into the original recording.
 
-Chunk and streaming modes are available. In streaming mode, completed phrases are synthesized while the LLM is still generating. VTS tags and tool calls inside square brackets are excluded from TTS. Audio is played through a persistent PCM16 mono 44.1 kHz output channel.
+Both text modes use **one continuous TTS session per LLM reply**. Streaming mode sends APPEND batches during LLM generation; chunk mode waits for the confirmed answer. Batch boundaries do not reset model state, RNG, or the ZAC decoder. The application sends END automatically after successful LLM completion and all APPENDs; cancellation sends STOP. The LLM does not generate these commands. VTS tags and tool calls inside square brackets are excluded from TTS.
+
+`CHUNK_FINISHED` is tentative completion of a text revision, **not** complete audio delivery or playback. It never triggers END; residual code frames and codec samples remain until the final END/drain/flush. Playback completion waits for SESSION_CLOSED and the audio-device fence. SSE float32 audio is converted to PCM16 mono 44.1 kHz through a bounded playback queue.
+
+Session volume leveling is causal and stateful across network packets, not the legacy whole-WAV lookahead leveler. Configured emotion applies to the whole session (no delayed `control_spans`). `chunkTokens` is the generation budget for the **entire session**, not each APPEND. CPU and Vulkan variants under `runtime/zonos3/backends/` are selected automatically when available.
+
+The early-EOA runtime extension is handled explicitly: `EARLY_EOA_REJECTED` is progress only, even after END. The client logs its session-wide counter and the terminal `alignmentTruncationCheck` (`enabled` / `unavailable`), checks applied text revisions, PCM watermarks and the single final codec flush. A pre-fix runtime remains compatible but logs an unavailable-protection diagnostic; transport completion is never a claim of exact spoken-transcript verification. Vulkan uses physical PCI identity when hardware detection supplies it, rather than confusing Windows/NVIDIA ordinals with Vulkan device order. AUTO CPU fallback selects the CPU package when present.
+
+Native sessions own their playback cancellation: a late queue failure must not cancel a newer turn's global audio epoch. After the service confirms its old runtime process has exited, a failed STOP connection to that dead process no longer prevents reopening a session, but the old PCM producer is still joined. Original transport/protocol/model failures remain visible rather than being reduced to generic user cancellation.
+
+Real-weight integration tests are opt-in and use temporary settings and a PCM sink (no speakers):
+
+```powershell
+mvn "-Dtest=ZonosNativeIntegrationTest" "-Dzonos.native=true" "-Dzonos.backend=CUDA" test
+# Backend can also be CPU or VULKAN. Models are read-only; normal tests do not load them.
+```
+
+To test a candidate runtime without replacing the installed package or changing saved GUI settings:
+
+```powershell
+mvn "-Dtest=ZonosNativeIntegrationTest" "-Dzonos.native=true" "-Dzonos.backend=VULKAN" "-Dzonos.runtime=D:\ZonosSessionRuntimeNative-fix\out\native-session-vulkan\zonos3-server.exe" "-Dzonos.requireAlignment=true" "-Dzonos.truncation=true" "-Dzonos.captureDir=logs/zonos-new-runtime-java" test
+```
+
+This uses temporary settings, a separate server port, and a PCM sink, not the live audio device. The truncation regression saves WAV and expected text for **independent** transcription/listening; a successful SESSION_CLOSED alone is insufficient. Optional `-Dzonos.pci=00000000:04:00.0` also checks Vulkan's actual reported PCI device against the requested physical GPU (use an address from your own hardware).
 
 ## Build verification
 
@@ -153,4 +176,4 @@ mvn test
 mvn package
 ```
 
-`mvn package` creates a regular JAR rather than a standalone executable or fat JAR. Running the application requires a JDK, Maven dependencies, the selected model files, and the corresponding native runtime files.
+`mvn package` creates `target/NeuralSoul.jar` with dependencies using Maven Shade, not a standalone native executable. Running it still requires a compatible JDK, the selected model files, and the corresponding native runtime files.
