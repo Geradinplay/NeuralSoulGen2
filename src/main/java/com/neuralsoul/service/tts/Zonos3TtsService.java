@@ -26,6 +26,8 @@ public final class Zonos3TtsService implements TtsService {
   private volatile Process process;
   private volatile boolean ready;
   private volatile InputStream activeStream;
+  private final Object sessionLock = new Object();
+  private volatile ZonosSessionClient activeSession;
 
   public Zonos3TtsService(SpeechGenerationSettingsStore store,
       Supplier<List<TtsDevice>> hardware) {
@@ -43,27 +45,31 @@ public final class Zonos3TtsService implements TtsService {
     Settings s = store.load();
     if (!s.common().enabled()) throw new IllegalStateException("ZONOS3 отключён в настройках генерации речи");
     var f = s.cosy(); // Retained settings record; UI migration is intentionally separate.
-    Path exe = resolve(f.executablePath());
     Path backbone = resolve(f.modelPath());
     Path modelDir = backbone.getParent();
     Path zac = modelDir.resolve("zac-keep2.gguf");
     Path spk = modelDir.resolve("spk-encoder.gguf");
     Path steer = modelDir.resolve("steer.gguf");
+    List<TtsDevice> devices = hardware.get();
+    TtsDevice selected = devices.stream()
+        .filter(d -> d.enabled() && ("VULKAN".equalsIgnoreCase(f.backend())
+            ? !"CPU".equalsIgnoreCase(d.vendor()) : "NVIDIA".equalsIgnoreCase(d.vendor())))
+        .filter(d -> "AUTO".equalsIgnoreCase(f.backend()) || d.index() == f.deviceIndex())
+        .max(Comparator.comparingLong(TtsDevice::vramBytes)).orElse(null);
+    boolean cpu = "CPU".equalsIgnoreCase(f.backend())
+        || ("AUTO".equalsIgnoreCase(f.backend()) && selected == null);
+    String backend = cpu ? "cpu" : "VULKAN".equalsIgnoreCase(f.backend()) ? "vulkan" : "cuda";
+    Path exe = executableForBackend(resolve(f.executablePath()), backend);
     require(exe, "ZONOS3 runtime"); require(backbone, "backbone"); require(zac, "ZAC decoder");
-
+    String nativeDevice = "vulkan".equals(backend) ? vulkanDeviceSelector(selected, f.deviceIndex()) : "0";
     List<String> cmd = new ArrayList<>(List.of(exe.toString(), backbone.toString(),
         "--zac", zac.toString(), "--host", f.host(), "--port", Integer.toString(f.httpPort()),
         "--batch", "1", "--max", Integer.toString(f.chunkTokens())));
     if (Files.isRegularFile(spk)) Collections.addAll(cmd, "--spk-encoder", spk.toString());
     if (Files.isRegularFile(steer)) Collections.addAll(cmd, "--steer", steer.toString());
-    List<TtsDevice> devices = hardware.get();
-    TtsDevice selected = devices.stream()
-        .filter(d -> d.enabled() && "NVIDIA".equalsIgnoreCase(d.vendor()))
-        .filter(d -> "AUTO".equalsIgnoreCase(f.backend()) || d.index() == f.deviceIndex())
-        .max(Comparator.comparingLong(TtsDevice::vramBytes)).orElse(null);
-    boolean cpu = "CPU".equalsIgnoreCase(f.backend())
-        || ("AUTO".equalsIgnoreCase(f.backend()) && selected == null);
-    cmd.add(cpu ? "--cpu" : "--gpu");
+    Collections.addAll(cmd, "--backend", backend, "--device", nativeDevice, "--zac-threads", "1");
+    TtsTrace.log("RUNTIME_START", "exe=" + exe + " backend=" + backend + " nativeDevice=" + nativeDevice
+        + " selected=" + (selected == null ? "native index / CPU" : selected.name()));
 
     Files.createDirectories(root.resolve("logs"));
     ProcessBuilder pb = new ProcessBuilder(cmd).directory(exe.getParent().toFile());
@@ -74,7 +80,8 @@ public final class Zonos3TtsService implements TtsService {
       pb.environment().put("GGML_DISABLE_VULKAN", "1");
     } else if ("VULKAN".equalsIgnoreCase(f.backend())) {
       pb.environment().put("CUDA_VISIBLE_DEVICES", "-1");
-      pb.environment().put("GGML_VK_VISIBLE_DEVICES", Integer.toString(f.deviceIndex()));
+      pb.environment().remove("GGML_VK_VISIBLE_DEVICES");
+      pb.environment().remove("GGML_DISABLE_VULKAN");
     } else {
       String selector = selected != null && selected.uuid().matches("(?i)GPU-[0-9a-f-]{8,}")
           ? selected.uuid() : Integer.toString(f.deviceIndex());
@@ -98,18 +105,69 @@ public final class Zonos3TtsService implements TtsService {
 
   @Override public synchronized void stop() {
     ready = false;
+    ZonosSessionClient retiring = activeSession;
     cancelSpeech();
     Process p = process; process = null;
     if (p != null) {
       p.destroy();
-      try { if (!p.waitFor(2, TimeUnit.SECONDS)) p.destroyForcibly(); }
+      try {
+        if (!p.waitFor(2, TimeUnit.SECONDS)) {
+          p.destroyForcibly(); p.waitFor(5, TimeUnit.SECONDS);
+        }
+      }
       catch (InterruptedException e) { p.destroyForcibly(); Thread.currentThread().interrupt(); }
+      // A STOP transport error from the killed OLD runtime must not poison opening
+      // a session after restart. Still retain/join its playback fence in openSpeechSession.
+      if (!p.isAlive() && retiring != null) retiring.runtimeExited();
     }
   }
 
   @Override public void cancelSpeech() {
+    ZonosSessionClient current = activeSession;
+    if (current != null) current.cancel();
     InputStream in = activeStream;
     if (in != null) try { in.close(); } catch (IOException ignored) {}
+  }
+
+  @Override public boolean supportsSpeechSessions() { return true; }
+
+  @Override public SpeechSession openSpeechSession(AudioPlayer player) throws Exception {
+    synchronized (sessionLock) {
+      Process owner = process;
+      if (!ready || owner == null || !owner.isAlive()) throw new IllegalStateException("ZONOS3 не подключён");
+      ZonosSessionClient previous = activeSession;
+      if (previous != null) {
+        previous.cancel();
+        previous.awaitStopped(); // Do not let an obsolete PCM producer cancel a newer turn.
+      }
+      Settings settings = store.load();
+      var f = settings.cosy();
+      Path embedding = f.voicePromptPath().isBlank()
+          ? root.resolve("model/tts/zonos3/voices/russian-voice-averaged.embedding.npy") : resolve(f.voicePromptPath());
+      require(embedding, "speaker embedding");
+      Map<String, Object> parameters = new LinkedHashMap<>();
+      parameters.put("language", "ru");
+      parameters.put("speaker_embedding_base64", Base64.getEncoder().encodeToString(Files.readAllBytes(embedding)));
+      parameters.put("temperature", f.temperature()); parameters.put("top_p", f.topP());
+      parameters.put("topk", f.topK()); parameters.put("min_p", f.minP());
+      parameters.put("repetition_window", f.repetitionWindow()); parameters.put("repetition_penalty", f.repetitionPenalty());
+      parameters.put("max_tokens", f.chunkTokens()); parameters.put("condition_values", Map.of("speaking_rate", f.speed()));
+      parameters.put("silence_prefill_frames", f.silencePrefillFrames()); parameters.put("seed", f.seed());
+      if (!f.emotion().isBlank() && f.emotionDose() > 0) {
+        parameters.put("controls", Map.of("emotions." + f.emotion(), f.emotionDose()));
+        TtsTrace.log("SESSION_EMOTION", "scope=whole_reply emotion=" + f.emotion() + " dose=" + f.emotionDose());
+      }
+      ZonosSessionClient session = new ZonosSessionClient(http,
+          URI.create("http://" + f.host() + ":" + f.httpPort()), parameters, player,
+          settings.common().playbackStartBufferMs(), new ZonosStreamingPcm(f));
+      synchronized (this) {
+        if (!ready || process != owner || !owner.isAlive())
+          throw new java.util.concurrent.CancellationException("ZONOS3 был остановлен во время открытия сессии");
+        activeSession = session; // Publish atomically with stop's owned-process snapshot, before START.
+      }
+      session.start();
+      return session;
+    }
   }
 
   @Override public byte[] convertTextToSpeech(String text) throws Exception {
@@ -170,12 +228,11 @@ public final class Zonos3TtsService implements TtsService {
   }
 
   @Override public void speak(String text, AudioPlayer player) throws Exception {
-    player.start();
-    byte[] wav = convertTextToSpeech(text);
-    WavPcm pcm = wavPcm(wav);
-    int initialBufferMs = store.load().common().playbackStartBufferMs();
-    player.playPcm(new ByteArrayInputStream(wav, pcm.offset(), pcm.length()),
-        pcm.sampleRate(), pcm.channels(), initialBufferMs);
+    if (text == null || text.isBlank()) throw new IllegalArgumentException("Нет текста для TTS");
+    try (SpeechSession session = openSpeechSession(player)) {
+      session.append(text);
+      session.finish();
+    }
   }
 
   private record WavPcm(int offset, int length, int sampleRate, int channels) {}
@@ -214,6 +271,23 @@ public final class Zonos3TtsService implements TtsService {
   }
 
   private Path resolve(String relative) { return root.resolve(relative).normalize(); }
+  static Path executableForBackend(Path configured, String backend) {
+    if (Set.of("cpu", "vulkan").contains(backend.toLowerCase(Locale.ROOT))) {
+      Path variant = configured.getParent().resolve("backends").resolve(backend.toLowerCase(Locale.ROOT))
+          .resolve("zonos3-server.exe");
+      if (Files.isRegularFile(variant)) return variant;
+    }
+    return configured;
+  }
+  static String vulkanDeviceSelector(TtsDevice selected, int fallbackIndex) {
+    if (selected == null || selected.pciBusId() == null || selected.pciBusId().isBlank())
+      return Integer.toString(fallbackIndex);
+    // nvidia-smi uses an eight-digit domain; Vulkan exposes the same PCI identity with four digits.
+    String pci = selected.pciBusId().strip().toLowerCase(Locale.ROOT).replaceFirst("^0000(?=[0-9a-f]{4}:)", "");
+    if (!pci.matches("[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]"))
+      throw new IllegalArgumentException("Некорректный PCI адрес выбранного TTS GPU: " + selected.pciBusId());
+    return pci; // Windows/NVIDIA index is NOT a Vulkan index; never silently select another card.
+  }
   private static void require(Path path, String label) throws FileNotFoundException {
     if (!Files.isRegularFile(path)) throw new FileNotFoundException(label + " не найден: " + path);
   }

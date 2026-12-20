@@ -504,9 +504,9 @@ MEMORY RECALL TOOL:
                 + "честно укажи, чего не хватает."));
       }
 
-      // Chunk mode waits for a confirmed final answer. Incremental mode deliberately
-      // starts speaking completed phrases while the LLM is still generating; a detected
-      // tool call cancels that queue immediately.
+      // Both modes use one native TTS session per accepted answer. Chunk mode waits
+      // for a confirmed final answer; incremental mode sends APPEND batches while
+      // the LLM is generating. A detected tool call sends STOP, never END.
       StreamingSpeechQueue speechQueue = null;
       if (speak && !enforceFileMutation && services.tts() instanceof RoutingTtsService routing
           && SpeechGenerationSettingsStore.INCREMENTAL.equals(routing.streamingSettings().textInputMode())) {
@@ -587,7 +587,8 @@ MEMORY RECALL TOOL:
           continue;
         }
         if (activeSpeechQueue != null) {
-          // Let audio play concurrently with the final answer/bookkeeping.
+          // generateStreaming + filter.finish completed successfully: queue.finish
+          // sends exactly one END after every accepted text batch has been APPENDed.
           activeSpeechQueue.finish();
           System.out.println("[ZONOS3/TTS] LLM stream complete; queued=" + activeSpeechQueue.submitted() + " phrases");
           TtsTrace.log(ttsTraceId, "LLM_TO_TTS_COMPLETE", "queuedPhrases=" + activeSpeechQueue.submitted());
@@ -823,7 +824,7 @@ MEMORY RECALL TOOL:
           RoutingTtsService finalRoutingTts = services.tts() instanceof RoutingTtsService routing ? routing : null;
           if (finalRoutingTts == null) throw new IllegalStateException("Настройки очереди ZONOS3 недоступны");
           TtsTrace.log("g" + id, "TTS_FINAL_QUEUE", "chars=" + answer.length());
-          emit(id, PipelineEvent.Type.STATUS, "Воспроизведение по фразам…");
+          emit(id, PipelineEvent.Type.STATUS, "Сессионное воспроизведение…");
           StreamingSpeechQueue finalQueue = new StreamingSpeechQueue(
               services.tts(), services.player(), finalRoutingTts.streamingSettings(), "g" + id + "-final");
           activeTtsQueue = finalQueue;

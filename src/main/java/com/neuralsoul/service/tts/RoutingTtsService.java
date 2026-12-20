@@ -31,6 +31,10 @@ public final class RoutingTtsService implements TtsService {
   @Override public void cancelSpeech() { zonos.cancelSpeech(); }
   @Override public byte[] convertTextToSpeech(String text) throws Exception { return selected().convertTextToSpeech(text); }
   @Override public void speak(String text, AudioPlayer player) throws Exception { selected().speak(text, player); }
+  @Override public boolean supportsSpeechSessions() { return selected().supportsSpeechSessions(); }
+  @Override public SpeechSession openSpeechSession(AudioPlayer player) throws Exception {
+    return selected().openSpeechSession(player);
+  }
   public boolean isCosyEnabled() {
     try { return store.load().common().enabled(); } catch (Exception e) { return false; }
   }

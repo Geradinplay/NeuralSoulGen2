@@ -12,6 +12,9 @@ public final class StreamingSpeechQueue implements AutoCloseable {
   private final TtsService tts;
   private final AudioPlayer player;
   private final Common config;
+  private final boolean nativeSessions;
+  private volatile TtsService.SpeechSession session;
+  private volatile boolean successfullyFinished;
   private final StringBuilder pending = new StringBuilder();
   private final Thread worker;
   private final String traceId;
@@ -35,6 +38,7 @@ public final class StreamingSpeechQueue implements AutoCloseable {
     this.tts = tts;
     this.player = player;
     this.config = config;
+    this.nativeSessions = tts.supportsSpeechSessions();
     chunks = new ArrayBlockingQueue<>(config.queueLimit());
     TtsTrace.log(this.traceId, "QUEUE_CREATED", "minChars=" + config.minChunkCharacters()
         + " maxChars=" + config.maxChunkCharacters() + " limit=" + config.queueLimit()
@@ -110,6 +114,12 @@ public final class StreamingSpeechQueue implements AutoCloseable {
         if (split < 0) split = max;
       }
       if (split < 0) break;
+      if (nativeSessions && split > 0 && Character.isHighSurrogate(pending.charAt(split - 1))) {
+        if (split == pending.length() && !force) break; // Next LLM fragment may contain the low surrogate.
+        if (split < pending.length() && Character.isLowSurrogate(pending.charAt(split))) {
+          split = split == 1 ? 2 : split - 1;
+        }
+      }
       offer(pending.substring(0, split), waitForCapacity);
       pending.delete(0, split);
     }
@@ -133,8 +143,10 @@ public final class StreamingSpeechQueue implements AutoCloseable {
     }
   }
   private void offer(String raw, boolean waitForCapacity) throws InterruptedException {
-    String text = raw.strip();
-    if (text.isBlank() || cancelled.get()) return;
+    // Native APPEND concatenates verbatim. Stripping each transport batch glued
+    // words/sentences together and changed tokenization across revision boundaries.
+    String text = nativeSessions ? raw : raw.strip();
+    if (text.isEmpty() || (!nativeSessions && text.isBlank()) || cancelled.get()) return;
     if (waitForCapacity) {
       while (!cancelled.get() && !chunks.offer(text, 100, TimeUnit.MILLISECONDS)) {
         if (error != null) throw new IllegalStateException("Очередь TTS остановлена", error);
@@ -148,13 +160,24 @@ public final class StreamingSpeechQueue implements AutoCloseable {
     }
     // Never block LLM decoding: if TTS falls too far behind, report and stop speech for this turn.
     if (!chunks.offer(text)) {
+      if (nativeSessions) {
+        // Coalesce ONLY transport batches during a slow START/APPEND. Never drop
+        // text or start another utterance; one bounded pending native revision suffices.
+        java.util.List<String> buffered = new java.util.ArrayList<>();
+        chunks.drainTo(buffered);
+        StringBuilder combined = new StringBuilder();
+        buffered.forEach(combined::append);
+        combined.append(text);
+        if (combined.length() <= 256 * 1024 && chunks.offer(combined.toString())) {
+          submitted++;
+          TtsTrace.log(traceId, "SESSION_TEXT_COALESCED", "chars=" + combined.length());
+          return;
+        }
+      }
       overflow = true;
       TtsTrace.log(traceId, "QUEUE_OVERFLOW", "limit=" + config.queueLimit()
           + " pendingChars=" + pending.length() + " submitted=" + submitted);
-      cancelled.set(true);
-      chunks.clear();
-      tts.cancelSpeech();
-      player.cancelSpeech();
+      cancel();
       return;
     }
     submitted++;
@@ -191,7 +214,9 @@ public final class StreamingSpeechQueue implements AutoCloseable {
           if (completed && chunks.isEmpty()) {
             // Keep one Java Sound line open across all phrases; drain it only now.
             TtsTrace.log("QUEUE_AUDIO_FINISH", "processed=" + processed);
-            player.finishSpeech();
+            if (session != null) session.finish(); // END only after the LLM input and all APPENDs
+            else player.finishSpeech();
+            successfullyFinished = true;
             TtsTrace.log("QUEUE_WORKER_END", "processed=" + processed + " elapsedMs=" + elapsedMs());
             return;
           }
@@ -218,7 +243,14 @@ public final class StreamingSpeechQueue implements AutoCloseable {
         if (cancelled.get()) return;
         long synthStartNs = System.nanoTime();
         TtsTrace.log("PHRASE_SYNTH_START", "phrase=" + phrase + " chars=" + next.length());
-        tts.speak(next, player);
+        if (nativeSessions) {
+          if (session == null) {
+            TtsService.SpeechSession opened = tts.openSpeechSession(player);
+            session = opened;
+            if (cancelled.get()) { opened.cancel(); return; }
+          }
+          session.append(next); // Never wait for CHUNK_FINISHED: its residual tail may need END.
+        } else tts.speak(next, player);
         processed++;
         TtsTrace.log("PHRASE_DONE", "phrase=" + phrase + " synthesisAndEnqueueMs="
             + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - synthStartNs)
@@ -226,6 +258,7 @@ public final class StreamingSpeechQueue implements AutoCloseable {
       }
       TtsTrace.log("QUEUE_WORKER_CANCELLED", "processed=" + processed + " elapsedMs=" + elapsedMs());
     } catch (InterruptedException | CancellationException e) {
+      if (!cancelled.get()) error = e;
       TtsTrace.log(traceId, "QUEUE_WORKER_INTERRUPTED", e.getClass().getSimpleName()
           + " processed=" + processed + " elapsedMs=" + elapsedMs());
       Thread.currentThread().interrupt();
@@ -235,21 +268,28 @@ public final class StreamingSpeechQueue implements AutoCloseable {
         TtsTrace.log(traceId, "QUEUE_WORKER_FAILED", e.getClass().getSimpleName()
             + ": " + e.getMessage() + " processed=" + processed);
         System.err.println("[ZONOS3/TTS] synthesis/playback failed: " + e);
-        player.cancelSpeech();
+        // A native session owns its playback epoch. A late failure of this queue
+        // must not globally cancel a newer turn after that session's fence exits.
+        if (!nativeSessions) player.cancelSpeech();
       }
+    } finally {
+      TtsService.SpeechSession current = session;
+      if (current != null && !successfullyFinished) current.cancel();
     }
   }
   private long elapsedMs() {
     return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - createdNs);
   }
   public void cancel() {
+    if (successfullyFinished || !cancelled.compareAndSet(false, true)) return;
     TtsTrace.log(traceId, "QUEUE_CANCEL", "submitted=" + submitted + " processed=" + processed
         + " queued=" + chunks.size() + " elapsedMs=" + elapsedMs());
-    cancelled.set(true);
     completed = true;
     chunks.clear();
-    tts.cancelSpeech();
-    player.cancelSpeech();
+    TtsService.SpeechSession current = session;
+    if (current != null) current.cancel();
+    else if (!nativeSessions) tts.cancelSpeech();
+    if (!nativeSessions) player.cancelSpeech();
     worker.interrupt();
   }
   @Override public void close() { cancel(); }
