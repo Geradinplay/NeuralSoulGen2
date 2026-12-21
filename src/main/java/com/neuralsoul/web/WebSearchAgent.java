@@ -128,14 +128,14 @@ public final class WebSearchAgent implements AutoCloseable {
       return researchTurn(task, routing);
     } catch (InterruptedException | java.util.concurrent.CancellationException cancelled) {
       throw cancelled;
+    } catch (com.neuralsoul.model.AgentIssue.Failure failure) {
+      throw failure;
     } catch (com.neuralsoul.pipeline.AgentRouter.RouteRejected rejected) {
       return "WEB_SEARCH_RESULT\nstatus=ROUTE_BLOCKED\nverified=false\nretryable=false\nmessage=" + rejected.getMessage();
     } catch (Exception failure) {
       if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Web Search cancelled");
       System.out.println("[WebSearch] failed: " + failure);
-      recoverRuntimeAfterRequestFailure();
-      return "WEB_SEARCH_RESULT\nstatus=ERROR\nverified=false\nretryable=true\nerror="
-          + failure.getClass().getSimpleName() + "\nmessage=" + safeMessage(failure);
+      throw new com.neuralsoul.model.AgentIssue.Failure("Web Search",searchModelKey,failure);
     }
   }
 
@@ -197,8 +197,8 @@ public final class WebSearchAgent implements AutoCloseable {
           } catch (com.neuralsoul.pipeline.AgentRouter.RouteRejected rejected) {
             throw rejected;
           } catch (Exception failure) {
-            System.out.println("[WebSearch] QUERY GENERATION failed: " + safeMessage(failure));
-            continue;
+            if(failure instanceof java.util.concurrent.CancellationException cancelled) throw cancelled;
+            throw new com.neuralsoul.model.AgentIssue.Failure("Web Search",searchModelKey,failure);
           }
         }
         searchNeed = null;
@@ -229,15 +229,8 @@ public final class WebSearchAgent implements AutoCloseable {
               queryModelBroken = true;
               continue;
             } catch (Exception failure) {
-              // The retry formulation is not allowed to crash the research turn: the
-              // controller still has usable evidence and can FETCH or re-angle instead.
-                System.out.println("[WebSearch] QUERY GENERATION retry after duplicate failed: " + safeMessage(failure));
-              searches.add(SearchEvidence.failed(query,
-                  "Search query generation failed while reformulating a duplicate query: " + safeMessage(failure)
-                      + ". Re-use the existing evidence: if a plausible unfetched URL can fill the gap, choose FETCH; "
-                      + "otherwise request a materially different SEARCH angle."));
-              searchNeed = null;
-              continue;
+              if(failure instanceof java.util.concurrent.CancellationException cancelled) throw cancelled;
+              throw new com.neuralsoul.model.AgentIssue.Failure("Web Search",searchModelKey,failure);
             }
             canonicalQuery = canonical(query);
             intent = searchIntent(query);
@@ -492,7 +485,7 @@ Do not repeat any query listed under PREVIOUS QUERIES.
       List<SearchEvidence> searches,
       List<FetchEvidence> fetches,
       Set<String> previousQueries,
-      Set<String> fetchedUrls, ResearchRouting routing) throws InterruptedException {
+      Set<String> fetchedUrls, ResearchRouting routing) throws Exception {
     LlmService controller = reasoningLlm;
     if (controller == null || !controller.isRunning())
       return ResearchDecision.search("Reasoning model is not running; obtain fresh web evidence after it is restored.");
@@ -555,10 +548,8 @@ Decision rules:
     } catch (com.neuralsoul.pipeline.AgentRouter.RouteRejected rejected) {
       throw rejected;
     } catch (Exception failure) {
-      System.out.println("[WebSearch] RESEARCH CONTROLLER failed (" + reasoningLabel + "): " + safeMessage(failure));
-      recoverReasoningAfterRequestFailure(controller);
-      return ResearchDecision.search(
-          "The reasoning pass failed. Search for a compact alternative source that directly exposes the information needed by the original task.");
+      if(failure instanceof java.util.concurrent.CancellationException cancelled) throw cancelled;
+      throw new com.neuralsoul.model.AgentIssue.Failure(reasoningLabel,reasoningModelKey,failure);
     }
   }
 

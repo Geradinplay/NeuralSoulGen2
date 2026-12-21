@@ -125,6 +125,13 @@ public final class ResourcesPage extends VBox {
 
     ToggleButton automatic = Ui.toggle(state.automatic);
     automatic.setOnAction(e -> commitAndPersist());
+    ToggleButton recovery = Ui.toggle(state.forceAnswerRecovery);
+    recovery.setOnAction(e -> persist.run());
+    recovery.setTooltip(new Tooltip("При обрыве ответа или исчерпании лимита генерации продолжить ответ; "
+        + "при переполнении контекста — суммаризировать историю и повторить запрос. "
+        + "Не более двух попыток восстановления за запрос. Настройка общая для всех профилей."));
+    Label recoveryDescription = Ui.label("Восстанавливать прерванные ответы без повторного запуска выполненных инструментов.", "tiny");
+    recoveryDescription.setWrapText(true);
     modelContent.getChildren().add(
         Ui.card(
             "Управление моделями",
@@ -132,7 +139,9 @@ public final class ResourcesPage extends VBox {
                 automatic,
                 Ui.label("Автоматическое размещение моделей", "body")),
             description,
-            permissions));
+            permissions,
+            Ui.row(recovery, Ui.label("Принудительное восстановление ответов", "body")),
+            recoveryDescription));
 
     // The connection editor is intentionally ABOVE the unified assignment list.
     modelContent.getChildren().add(openAiAddCard());

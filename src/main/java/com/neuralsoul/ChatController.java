@@ -39,6 +39,7 @@ final class ChatController {
   private boolean responseShown;
   private int streamingMessageIndex = -1;
   private int thinkMessageIndex = -1;
+  private final LiveChatDraft liveDraft = new LiveChatDraft();
   private final StringBuilder streamingAnswer = new StringBuilder();
   private volatile boolean memoryAgentActive;
   private volatile long memoryAgentVisibleSinceNanos;
@@ -62,13 +63,31 @@ final class ChatController {
     this.navigate = navigate;
   }
   void installListener() {
+    if (pipeline != null) {
+      pipeline.addContextListener(usage -> Platform.runLater(() -> {
+        if (!closed.getAsBoolean()) state.contextUsage.set(pipeline.contextUsage());
+      }));
+      Runnable refreshContext = () -> {
+        if (state.systemRunning.get() && !state.busy.get()) {
+          pipeline.setContextMessageLimit(state.memorySettings.contextMessages.get());
+          pipeline.setSummarizeOnContextFull(state.memorySettings.summarizeOnContextFull.get());
+          pipeline.refreshContextUsage(state.activeProfile.get(), state.mode.get());
+        }
+      };
+      state.systemRunning.addListener((obs, oldValue, value) -> refreshContext.run());
+      state.busy.addListener((obs, oldValue, value) -> refreshContext.run());
+      state.mode.addListener((obs, oldValue, value) -> refreshContext.run());
+      state.activeProfile.addListener((obs, oldValue, value) -> refreshContext.run());
+      state.memorySettings.contextMessages.addListener((obs, oldValue, value) -> refreshContext.run());
+      state.memorySettings.summarizeOnContextFull.addListener((obs, oldValue, value) -> refreshContext.run());
+    }
     if (pipeline != null)
       pipeline.addListener(
           event ->
               Platform.runLater(
                   () -> {
                     if (closed.getAsBoolean() || event.generation() != pipeline.generationId()) return;
-                    refreshStatuses.run();
+                    if (event.type() != PipelineEvent.Type.CHUNK) refreshStatuses.run();
                     switch (event.type()) {
                       case STATUS -> {
                         // Do not let low-level pipeline status text replace the active agent name.
@@ -96,6 +115,7 @@ final class ChatController {
                         state.activeAgent.set(type);
                         state.status.set(type.displayName());
                       }
+                      case AGENT_ISSUE -> updateStreamingReply(ensureStreamingReply().appendIssue(event.issue()));
                       case TOOL_CALL -> updateStreamingReply(ensureStreamingReply().appendActivity(event.text()));
                       case THINK_START -> {
                         memoryAgentActive = true;
@@ -139,9 +159,13 @@ final class ChatController {
                             });
                         pause.play();
                       }
+                      case CLEAR_DRAFT -> {
+                        if (liveDraft.active() && streamingMessageIndex >= 0 && streamingMessageIndex < state.messages.size())
+                          updateStreamingReply(liveDraft.commit(ensureStreamingReply(), ""));
+                        else liveDraft.reset();
+                      }
                       case PROGRESS_TEXT -> {
-                        if (event.text() != null && !event.text().isBlank())
-                          updateStreamingReply(ensureStreamingReply().appendParagraph(event.text()));
+                        updateStreamingReply(liveDraft.commit(ensureStreamingReply(), event.text()));
                       }
                       case FILE_DIFF -> {
                         // This event is emitted only after the actual file commit succeeds.
@@ -153,6 +177,7 @@ final class ChatController {
                         // The empty streaming bubble becomes the plan itself; the final
                         // summary arrives later as a separate message (streamingMessageIndex
                         // is released so RESPONSE adds a new bubble instead of overwriting).
+                        liveDraft.reset();
                         String planText = "📋 План разработки\n\n" + event.text();
                         if (streamingMessageIndex >= 0 && streamingMessageIndex < state.messages.size()) {
                           state.messages.set(streamingMessageIndex, new ChatMessage("Nina", planText));
@@ -167,8 +192,7 @@ final class ChatController {
                         state.activeRoute.set("");
                         memoryAgentActive = false;
                         state.activeAgent.set(AgentType.MAIN_LLM);
-                        updateStreamingReply(ensureStreamingReply().appendText(event.text()));
-                        responseShown = true;
+                        updateStreamingReply(liveDraft.append(ensureStreamingReply(), event.text()));
                         state.status.set(state.activeAgent.get().displayName());
                       }
                       case RESPONSE -> {
@@ -183,11 +207,14 @@ final class ChatController {
                             .filter(command -> command.animation() != null || command.expression() != null).toList();
                         // RESPONSE is the final tool-free pass, not the complete on-screen timeline.
                         // Keep earlier prose and all inline diffs; append the final text after them.
-                        updateStreamingReply(ensureStreamingReply().appendParagraph(event.text())
+                        updateStreamingReply(liveDraft.commit(ensureStreamingReply(), event.text())
                             .withAvatarCommands(commands));
                         responseShown = true;
                         state.activeAgent.set(AgentType.IDLE);
                         state.status.set("");
+                        int savedReplyIndex = streamingMessageIndex;
+                        long savedReplyVersion=conversationVersion;
+                        ChatMessage savedReply = state.messages.get(savedReplyIndex);
                         streamingMessageIndex = -1;
                         streamingAnswer.setLength(0);
                         String memoryRequest = pendingMemoryRequest;
@@ -199,7 +226,13 @@ final class ChatController {
                           System.out.println("[Memory] Background exchange save skipped: unverified web result");
                         } else if (memoryRequest != null && !memoryRequest.isBlank()
                             && event.text() != null && !event.text().isBlank()) {
-                          memoryController.saveExchange(memoryProfile, memoryRequest, event.text());
+                          memoryController.saveExchange(memoryProfile, memoryRequest, event.text(), issues -> Platform.runLater(() -> {
+                            if(closed.getAsBoolean() || savedReplyVersion!=conversationVersion || savedReplyIndex>=state.messages.size()) return;
+                            ChatMessage current=state.messages.get(savedReplyIndex);
+                            if(current!=savedReply && !(current.time().equals(savedReply.time()) && current.text().equals(savedReply.text()))) return;
+                            for(AgentIssue issue:issues) current=current.appendIssue(issue);
+                            state.messages.set(savedReplyIndex,current);
+                          }));
                         }
                         streamingMessageIndex = -1;
                         streamingAnswer.setLength(0);
@@ -211,6 +244,7 @@ final class ChatController {
   // active-agent changes cannot detach diffs from their text positions.
   private ChatMessage ensureStreamingReply() {
     if (streamingMessageIndex < 0 || streamingMessageIndex >= state.messages.size()) {
+      liveDraft.reset();
       streamingAnswer.setLength(0);
       streamingMessageIndex = state.messages.size();
       state.messages.add(new ChatMessage("Nina", ""));
@@ -249,7 +283,7 @@ final class ChatController {
     String request = ChatAttachments.request(message, paths, !imagePaths.isEmpty());
     if (request.isBlank()) return;
     state.chatAttachments.clear();
-    send(request, imagePaths, cloudVision, message == null ? "" : message.strip(), paths);
+    send(request, imagePaths, cloudVision, message == null ? "" : message, paths);
   }
 
   public void send(String message) {
@@ -273,10 +307,12 @@ final class ChatController {
     }
     pipeline.setContextMessageLimit(state.memorySettings.contextMessages.get());
     pipeline.setSummarizeOnContextFull(state.memorySettings.summarizeOnContextFull.get());
+    pipeline.setForceAnswerRecovery(state.forceAnswerRecovery.get());
     state.messages.add(ChatMessage.user(displayText, attachments));
 
     // One response bubble per request. It exists immediately and is reused for
     // Generating -> Memory Agent -> Generating -> Nina.
+    liveDraft.reset();
     streamingAnswer.setLength(0);
     // Set the agent BEFORE creating the reusable response bubble. Previously the
     // bubble was created while the agent was still IDLE, so its title was blank
@@ -312,13 +348,21 @@ final class ChatController {
                   state.pendingPlan.set(null); // plan panel never outlives the generation
                   refreshStatuses.run();
                   if (error != null) {
-                    String text = "Ошибка: " + GenerationPipeline.message(error);
-                    state.messages.add(new ChatMessage("Система", text));
-                    state.status.set(text);
+                    liveDraft.reset();
+                    Throwable cause=error;
+                    while(cause.getCause()!=null && cause.getCause()!=cause &&
+                        !(cause instanceof AgentIssue.Failure)) cause=cause.getCause();
+                    if(cause instanceof AgentIssue.Failure) {
+                      state.status.set("Генерация остановлена");
+                    } else {
+                      String text = "Ошибка: " + GenerationPipeline.message(error);
+                      state.messages.add(new ChatMessage("Система", text));
+                      state.status.set(text);
+                    }
                   } else {
                     if (!responseShown) {
                       if (streamingMessageIndex >= 0 && streamingMessageIndex < state.messages.size()) {
-                        updateStreamingReply(ensureStreamingReply().appendParagraph(answer));
+                        updateStreamingReply(liveDraft.commit(ensureStreamingReply(), answer));
                         streamingMessageIndex = -1;
                         streamingAnswer.setLength(0);
                       } else {
@@ -333,6 +377,7 @@ final class ChatController {
 
   void cancelGeneration() {
     conversationVersion++;
+    liveDraft.reset();
     streamingMessageIndex = -1;
     thinkMessageIndex = -1;
     streamingAnswer.setLength(0);
@@ -355,6 +400,7 @@ final class ChatController {
         state.messages.set(streamingMessageIndex, current.withAuthor("Nina"));
       }
     }
+    liveDraft.reset();
     streamingMessageIndex = -1;
     thinkMessageIndex = -1;
     streamingAnswer.setLength(0);
@@ -384,6 +430,7 @@ final class ChatController {
     conversationVersion++;
     pendingMemoryRequest = null;
     pendingMemorySuppressed = false;
+    liveDraft.reset();
     streamingMessageIndex = -1;
     thinkMessageIndex = -1;
     streamingAnswer.setLength(0);

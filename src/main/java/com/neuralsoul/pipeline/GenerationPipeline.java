@@ -4,6 +4,8 @@ import com.neuralsoul.config.*;
 import com.neuralsoul.service.ServiceLocator;
 import com.neuralsoul.memory.*;
 import com.neuralsoul.model.Profile;
+import com.neuralsoul.model.ContextUsage;
+import com.neuralsoul.model.AgentIssue;
 import com.neuralsoul.service.api.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -78,9 +80,92 @@ public final class GenerationPipeline implements ManagedService {
   private String activeRequestText = "";
   private volatile int contextMessageLimit = 20;
   private volatile boolean summarizeOnContextFull;
+  private volatile boolean forceAnswerRecovery;
+  public void setForceAnswerRecovery(boolean enabled) { forceAnswerRecovery=enabled; }
   private volatile int mainOutputReserve = 512;
+  private volatile int mainOutputLimit = 512;
+  private volatile boolean contextConfigured;
+  private volatile ContextUsage contextUsage = ContextUsage.unavailable();
+  private final List<Consumer<ContextUsage>> contextListeners = new CopyOnWriteArrayList<>();
+  private Profile contextProfile = Profile.NORMAL;
+  private String contextMode = "Обычный";
+  private String contextMemoryBlock = "";
+  private long summaryCount;
+  private LlmTokenUsage lastMainUsage;
+
+  public ContextUsage contextUsage() { return contextUsage; }
+  public void addContextListener(Consumer<ContextUsage> listener) { contextListeners.add(listener); }
+  private void publishContext(ContextUsage value) {
+    contextUsage = value;
+    for (Consumer<ContextUsage> listener : contextListeners) {
+      try { listener.accept(value); } catch (RuntimeException ignored) {}
+    }
+  }
+  private int outputReserve() {
+    return summarizeOnContextFull
+        ? Math.max(128, Math.min(mainOutputReserve, mainContextWindowTokens / 4)) : 128;
+  }
+  private ContextUsage snapshotContext(List<ConversationTurn> prompt, String memoryBlock,
+                                        boolean generating, int generated) {
+    ContextAccounting.Parts p = ContextAccounting.count(prompt, history, memoryBlock);
+    return new ContextUsage(mainModelKey, contextProfile.label(), contextMode,
+        mainContextWindowTokens, mainOutputLimit, outputReserve(), summarizeOnContextFull,
+        generating, contextConfigured, p.system(), p.summary(), p.history(), p.memory(),
+        p.request(), p.tools(), generated, p.overhead(), p.historyMessages(), p.images(),
+        summaryCount, lastMainUsage == null ? null : lastMainUsage.inputTokens(),
+        lastMainUsage == null ? null : lastMainUsage.outputTokens());
+  }
+  /** Idle estimate only; never retrieves memory or invokes a model. */
+  public synchronized void refreshContextUsage(Profile profile, String mode) {
+    if (!running || !contextConfigured || isGenerating()) return;
+    contextProfile = profile == null ? Profile.NORMAL : profile;
+    contextMode = mode == null ? "Обычный" : mode;
+    publishIdleContext();
+  }
+  private synchronized void publishIdleContext() {
+    if (!contextConfigured) return;
+    try {
+      List<ConversationTurn> prompt = new ArrayList<>();
+      prompt.add(new ConversationTurn("system", stableSystemPrompt(contextMode, contextProfile).toString()));
+      if (!conversationSummary.isBlank()) prompt.add(summaryTurn());
+      int limit = summarizeOnContextFull ? Integer.MAX_VALUE
+          : Math.min(Math.max(0, contextMessageLimit - contextMessageLimit % 2), configs.pipeline().historyPairs() * 2);
+      prompt.addAll(recentHistory(limit, limit));
+      if ("Разработка".equals(contextMode)) prompt.add(new ConversationTurn("system", DEVELOPMENT_WORKFLOW));
+      publishContext(snapshotContext(prompt, "", false, 0));
+    } catch (RuntimeException ignored) {
+      // Telemetry must never interrupt the inference or startup path.
+      publishContext(ContextUsage.unavailable());
+    }
+  }
+  private ConversationTurn summaryTurn() {
+    return new ConversationTurn("system", "[CONVERSATION SUMMARY]\n"
+        + "This is a compressed factual state of older turns. The latest raw user messages and corrections have priority.\n"
+        + conversationSummary);
+  }
+  private synchronized void beginContextTurn(long id, Profile profile, String mode) throws InterruptedException {
+    check(id);
+    contextProfile = profile == null ? Profile.NORMAL : profile;
+    contextMode = mode == null ? "Обычный" : mode;
+    contextMemoryBlock = "";
+  }
+  private synchronized void publishPass(long id, List<ConversationTurn> prompt, int generated) {
+    if (id != generation || !contextConfigured) return;
+    publishContext(snapshotContext(prompt, contextMemoryBlock, true, generated));
+  }
+  private synchronized void publishGenerated(long id, int generated) {
+    if (id == generation && contextUsage.generating()) publishContext(contextUsage.withGenerated(generated));
+  }
+  private synchronized void finishPass(long id, List<ConversationTurn> prompt, int generated, LlmTokenUsage usage) {
+    if (id != generation) return;
+    lastMainUsage = usage;
+    publishPass(id, prompt, generated);
+  }
+  private synchronized void finishContextTurn(long id) {
+    if (id == generation) publishIdleContext();
+  }
   public void setSummarizeOnContextFull(boolean enabled) { summarizeOnContextFull = enabled; }
-  public void setMainOutputReserve(int tokens) { mainOutputReserve = Math.max(128, tokens); }
+  public void setMainOutputReserve(int tokens) { mainOutputReserve = Math.max(128, tokens); mainOutputLimit = tokens; }
   private volatile String personalityPrompt = "";
   private volatile String generalPrompt = "";
   private volatile String roleplayPersonalityPrompt = "";
@@ -108,6 +193,58 @@ public final class GenerationPipeline implements ManagedService {
   public void setScreenCaptureEnabled(boolean enabled) { screenCaptureEnabled = enabled; }
   public void setScreenVisionAvailable(java.util.function.BooleanSupplier available) { screenVisionAvailable = java.util.Objects.requireNonNull(available); }
 
+  private final Map<Long, AgentFailurePolicy> agentFailures = new ConcurrentHashMap<>();
+  private AgentFailurePolicy failurePolicy(long id) { return agentFailures.computeIfAbsent(id, ignored -> new AgentFailurePolicy()); }
+  private static String failureKey(AgentCall call) {
+    return call.modelKey()!=null && !call.modelKey().isBlank() ? "model:"+normalizeModelKey(call.modelKey()) : call.targetId()!=null && !call.targetId().isBlank() ? call.targetId()
+        : call.role()+":"+Objects.toString(call.modelKey(),"");
+  }
+  private String memoryIssues(long id,MemoryService service) throws InterruptedException {
+    if(service==null) return "";
+    check(id);
+    StringBuilder b=new StringBuilder();
+    for(AgentIssue issue:service.drainOperationIssues()) {
+      emitIssue(id,issue); b.append("\n").append(issue.result());
+    }
+    return b.toString().strip();
+  }
+  private void emitIssue(long id,AgentIssue issue) throws InterruptedException {
+    check(id);
+    for(Consumer<PipelineEvent> listener:listeners)
+      try { listener.accept(new PipelineEvent(id,PipelineEvent.Type.AGENT_ISSUE,issue.title(),List.of(),issue)); }
+      catch(RuntimeException ignored) {}
+  }
+  private String issueResult(AgentCall call,AgentIssue issue) {
+    return call.role()==ModelRole.WEB_SEARCH
+      ? "WEB_SEARCH_RESULT\nstatus=ERROR\nverified=false\nretryable="+issue.retryable()+"\n"+issue.result()
+      : issue.result();
+  }
+  private String failedAgent(long id,AgentCall call,String label,String model,Exception failure) throws Exception {
+    if(failure instanceof InterruptedException || failure instanceof CancellationException) throw failure;
+    check(id);
+    System.out.println("[AgentFailure] "+label+" "+failure);
+    AgentIssue actual=AgentIssue.from(label,model,failure);
+    AgentIssue issue=failurePolicy(id).failed(failureKey(call),actual);
+    if(actual.model()!=null && !actual.model().isBlank() && failure instanceof AgentIssue.Failure)
+      failurePolicy(id).failed("model:"+normalizeModelKey(actual.model()),issue);
+    emitIssue(id,issue);
+    return issueResult(call,issue);
+  }
+  private String checkAgentResult(long id,AgentCall call,String label,String model,String result) throws InterruptedException {
+    // Already structured errors from nested routes are passed through unchanged.
+    if(result!=null && result.contains("AGENT_ERROR\n")) return result;
+    if(result==null || result.isBlank() || (result.startsWith("WEB_SEARCH_RESULT") &&
+        (result.contains("status=ERROR") || result.contains("status=ROUTE_BLOCKED") || result.contains("status=BLOCKED") || result.contains("status=BUDGET_EXHAUSTED")))) {
+      AgentIssue issue=AgentIssue.from(label,model,result);
+      if(result!=null && result.contains("retryable=false"))
+        issue=new AgentIssue(issue.agent(),issue.model(),issue.type(),false,issue.tokens(),issue.limit(),issue.httpStatus(),issue.message());
+      issue=failurePolicy(id).failed(failureKey(call),issue);
+      emitIssue(id,issue);
+      return issueResult(call,issue);
+    }
+    failurePolicy(id).succeeded(failureKey(call));
+    return result;
+  }
   private final Map<Long, GraphExecution> graphExecutions = new ConcurrentHashMap<>();
   /** Compressed state of conversation turns removed from raw history. Current-chat only; never Qdrant recall. */
   private String conversationSummary = "";
@@ -144,9 +281,11 @@ public final class GenerationPipeline implements ManagedService {
   }
   public void setMainContextWindowTokens(int tokens) {
     this.mainContextWindowTokens = Math.max(256, tokens);
+    this.contextConfigured = true;
   }
   public void setMainModelKey(String modelKey) {
     this.mainModelKey = normalizeModelKey(modelKey);
+    this.lastMainUsage = null;
   }
 
   public void setMainParallel(int parallel) {
@@ -373,6 +512,16 @@ MEMORY RECALL TOOL:
     if (profiles != null) profiles.enter(profile);
     try {
       return processInProfile(id, text, model, mode, profile, speakThisTurn, images);
+    } catch(InterruptedException | CancellationException cancelled) {
+      throw cancelled;
+    } catch(Exception failure) {
+      AgentIssue issue=AgentIssue.from("Main LLM",model,failure);
+      if("TOKEN_LIMIT".equals(issue.type())) {
+        if(forceAnswerRecovery) issue=issue.recoveryFailed("Не удалось освободить достаточно контекста.");
+        emitIssue(id,issue);
+        throw new AgentIssue.Failure(issue);
+      }
+      throw failure;
     } finally {
       if (profiles != null) profiles.leave();
     }
@@ -383,6 +532,7 @@ MEMORY RECALL TOOL:
     if (text == null || text.isBlank()) throw new IllegalArgumentException("Пустое сообщение");
     AgentGraph.Snapshot graph = agentGraphs.get(profile == null ? Profile.NORMAL : profile);
     if (graph != null && !graph.nodes().containsKey(AgentGraph.mainId())) throw new AgentRouter.RouteRejected("Main LLM отключена в схематике");
+    beginContextTurn(id, profile, mode);
     markActiveRequest(id, text);
     emit(id, PipelineEvent.Type.STATUS, "Подключение к LLM…");
     ensure(services.llm());
@@ -401,17 +551,7 @@ MEMORY RECALL TOOL:
     // task fan-out, executor agent, or final report model in this path.
     if ("Разработка".equals(mode)) {
       List<ConversationTurn> development = new ArrayList<>(messages);
-      development.add(new ConversationTurn("system", """
-          DEVELOPMENT SINGLE-AGENT WORKFLOW:
-          You are the sole Main LLM for this turn. Do not delegate and do not create a separate plan/executor/final-writer pipeline.
-          Decide from the user's actual request and conversation context what to do:
-          - For conversation, questions, explanations, reviews or advice: answer normally without File Tools.
-          - When the user asks you to actually change the project (including contextual feedback on work just completed, unless they clearly ask only why/how): inspect and modify the real files yourself with File Tools.
-          Work in one continuous loop: inspect only what is needed -> call a real tool -> read its result -> continue or correct errors -> verify -> give one concise final answer.
-          Existing file: read and change it with edit/patch. Missing file: create it with write. write can replace a whole file, with history if enabled; prefer edit/apply_patch.
-          Never claim a filesystem change unless a mutating File Tool returned FILE_TOOL_RESULT.
-          If FILE_TOOL_ERROR occurs, do not surrender or promise to retry later: correct the path/anchor and retry during this turn.
-          """));
+      development.add(new ConversationTurn("system", DEVELOPMENT_WORKFLOW));
       System.out.println("[Development/Main] single-agent tool loop; maxSteps=INFINITE");
       emit(id, PipelineEvent.Type.STATUS, "Генерация ответа…");
       return processAgentLoop(id, text, model, profile, speak, development, 0);
@@ -456,6 +596,7 @@ MEMORY RECALL TOOL:
     final boolean unlimitedSteps = maxSteps <= 0;
     final String stepLimitLabel = unlimitedSteps ? "∞" : String.valueOf(maxSteps);
     List<ConversationTurn> working = new ArrayList<>(initialMessages);
+    AnswerRecovery recovery = new AnswerRecovery(forceAnswerRecovery);
     Set<String> executedCalls = new HashSet<>();
     Map<String, String> fileToolResults = new HashMap<>();
     Map<String, String> agentResults = new HashMap<>();
@@ -489,6 +630,7 @@ MEMORY RECALL TOOL:
         working.removeIf(turn -> SCREEN_IMAGE_LABEL.equals(turn.content()));
         screenImages.remove(id);
       }
+      emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
       System.out.println("[Main/Turn] step " + step + "/" + stepLimitLabel);
       String ttsTraceId = speak ? "g" + id + "-p" + step : null;
       if (speak) TtsTrace.log(ttsTraceId, "LLM_PASS_START", "step=" + step + "/" + stepLimitLabel
@@ -508,7 +650,7 @@ MEMORY RECALL TOOL:
       // for a confirmed final answer; incremental mode sends APPEND batches while
       // the LLM is generating. A detected tool call sends STOP, never END.
       StreamingSpeechQueue speechQueue = null;
-      if (speak && !enforceFileMutation && services.tts() instanceof RoutingTtsService routing
+      if (speak && !recovery.enabled() && !enforceFileMutation && services.tts() instanceof RoutingTtsService routing
           && SpeechGenerationSettingsStore.INCREMENTAL.equals(routing.streamingSettings().textInputMode())) {
         ensure(services.tts());
         check(id);
@@ -520,15 +662,13 @@ MEMORY RECALL TOOL:
       final StreamingSpeechQueue activeSpeechQueue = speechQueue;
       final SquareBracketSpeechFilter speechFilter = activeSpeechQueue == null
           ? null : new SquareBracketSpeechFilter(activeSpeechQueue::accept, ttsTraceId);
-      // Keep collecting the complete pass for tool detection, history and memory, while
-      // publishing only text that has already passed the marker filter to the chat UI.
-      // Ambiguous tails such as "[[MEM" remain buffered inside the filter until they are
-      // known to be ordinary text, so service/tool markers never flash in the conversation.
-      // A pass cannot be shown until it is known to be the final answer. It may still
-      // contain a tool call or be rejected by the mandatory file-mutation policy.
-      // Publishing here leaked every rejected retry into one chat bubble.
+      // A speculative mutation draft must still be validated before becoming visible.
+      // Other answers stream immediately through the existing tool/avatar filter.
+      boolean previewAllowed = !fileToolFailurePending && (!enforceFileMutation || fileMutationCompleted);
+      ChatStreamBatch chatStream = new ChatStreamBatch(chunk -> emitChatChunk(id, chunk));
       StreamingMemoryToolFilter filter = new StreamingMemoryToolFilter(
           profile, ttsTraceId, chunk -> {
+            if (previewAllowed) chatStream.accept(chunk);
             if (speechFilter != null) speechFilter.accept(chunk);
           });
 
@@ -537,16 +677,28 @@ MEMORY RECALL TOOL:
       AgentCall agentCall = null;
       String assistantTurn;
       try {
+        boolean complete;
         if (speak) try (TtsTrace.Scope traceScope = TtsTrace.with(ttsTraceId)) {
-          services.llm().generateStreaming(working, model, filter::accept);
-          filter.finish();
+          complete = recoverMainPass(id,model,working,recovery,filter::accept,filter::visibleText,filter::discardPending);
         } else {
-          services.llm().generateStreaming(working, model, filter::accept);
-          filter.finish();
+          complete = recoverMainPass(id,model,working,recovery,filter::accept,filter::visibleText,filter::discardPending);
         }
+        filter.finish();
+        chatStream.flush();
         finalPass = filter.visibleText();
         if (speak) TtsTrace.log(ttsTraceId, "LLM_PASS_END", "visibleChars=" + finalPass.length()
             + " step=" + step);
+        if (!complete) {
+          // Preserve a partial answer, but do not store it as a successful long-term memory
+          // or pronounce it as if the model had completed its task.
+          suppressLongTermMemory = true;
+          speak = false;
+          if (activeSpeechQueue != null) {
+            activeSpeechQueue.cancel();
+            if (activeTtsQueue == activeSpeechQueue) activeTtsQueue = null;
+          }
+          break;
+        }
         if (fileToolFailurePending || (enforceFileMutation && !fileMutationCompleted)) {
           if (activeSpeechQueue != null) {
             activeSpeechQueue.cancel();
@@ -583,6 +735,7 @@ MEMORY RECALL TOOL:
                   + "- Your next reply must perform the change itself: [[FILE_TOOL:write|path|content]] ONLY when the file does not exist; for an existing file use [[FILE_TOOL:edit|path|old text|new text]] or [[FILE_TOOL:patch|path|old text|new text]].\n"
                   + "- write replaces the entire file; prefer edit/apply_patch for existing files. Read the existing file before edit/patch so the old-text anchor is exact.\n"
                   + "- Do not write explanations before the tool call."));
+          emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
           finalPass = null;
           continue;
         }
@@ -627,6 +780,7 @@ MEMORY RECALL TOOL:
           activeSpeechQueue.cancel();
           if (activeTtsQueue == activeSpeechQueue) activeTtsQueue = null;
         }
+        if (!(failure instanceof InterruptedException) && !(failure instanceof CancellationException)) chatStream.flush();
         throw failure;
       }
 
@@ -642,7 +796,7 @@ MEMORY RECALL TOOL:
             + " source=" + agentCall.sourceId() + " target=" + agentCall.targetId()
             + " role=" + agentCall.role() + " model=" + agentCall.modelKey() + " task=" + agentCall.task()
             + " duplicateKey=" + key);
-        if (!executedCalls.add(key)) {
+        if (!executedCalls.add(key) && !failurePolicy(id).canRepeat(failureKey(agentCall))) {
           System.out.println("[DeepAnalysis] duplicate sub-agent call blocked: " + key);
           String previousResult = agentResults.getOrDefault(key,
               "The requested sub-agent task was already executed, but no reusable result was recorded.");
@@ -650,11 +804,16 @@ MEMORY RECALL TOOL:
             suppressLongTermMemory = true;
           }
           System.out.println("[Main/Turn] duplicate agent call -> soft finalization from previous result");
-          finalPass = finalizeFromToolResult(id, text, model, profile, agentCall, previousResult);
+          finalPass = finalizeFromToolResult(id, text, model, profile, recovery, agentCall, previousResult);
           break;
         }
         emitToolProgress(id, filter.agentTextForContinuation());
         String result = executeSubAgent(id, agentCall, model, profile);
+        if(result.contains("\"type\":\"RETRY_BLOCKED\"") &&
+            !executedCalls.add("BLOCKED:"+failureKey(agentCall))) {
+          finalPass=finalizeFromToolResult(id,text,model,profile,recovery,agentCall,result);
+          break;
+        }
         if (agentCall.role() == ModelRole.WEB_SEARCH) {
           if (isVerifiedWebResult(result)) suppressLongTermMemory = false;
           else if (isUnverifiedWebResult(result)) suppressLongTermMemory = true;
@@ -670,19 +829,41 @@ MEMORY RECALL TOOL:
         }
       } else if (memoryCall != null) {
         String key = "MEMORY_RECALL:" + memoryCall.query().trim().toLowerCase(Locale.ROOT);
-        if (!executedCalls.add(key)) {
-          System.out.println("[DeepAnalysis] duplicate tool call blocked: " + key);
-          working.add(new ConversationTurn("system",
-              "This exact MEMORY_RECALL call was already executed. Do not repeat it. "
-                  + "Use the existing result, reformulate the search, choose another tool, or finish the answer."));
+        String policyKey="legacy-memory";
+        if (!executedCalls.add(key) && !failurePolicy(id).canRepeat(policyKey)) {
+          working.add(new ConversationTurn("system","This exact MEMORY_RECALL already ran. Use its result, reformulate, or finish."));
           continue;
         }
         emitToolProgress(id, filter.agentTextForContinuation());
-        System.out.println("[DeepAnalysis] MEMORY_RECALL: " + memoryCall.query());
-        List<MemoryRecord> recalled = hasActiveKind(profile, AgentGraph.Node.Kind.MEMORY) ? recallMemorySubAgent(id, memoryCall.query()) : List.of();
+        AgentIssue blockedMemory=failurePolicy(id).before(policyKey);
+        if(blockedMemory!=null) {
+          working.add(new ConversationTurn("system",blockedMemory.result()));
+          if(!executedCalls.add("BLOCKED:"+policyKey)) {
+            finalPass=finalizeFromToolResult(id,text,model,profile,recovery,new AgentCall(ModelRole.MEMORY,null,memoryCall.query(),""),blockedMemory.result());
+            break;
+          }
+          continue;
+        }
+        List<MemoryRecord> recalled=List.of();
+        List<AgentIssue> recallFailures=new ArrayList<>();
+        try {
+          if(hasActiveKind(profile,AgentGraph.Node.Kind.MEMORY)) recalled=recallMemorySubAgent(id,memoryCall.query());
+          check(id);
+          if(memory!=null) recallFailures.addAll(memory.drainOperationIssues());
+        } catch(RuntimeException failure) {
+          if(failure instanceof CancellationException) throw failure;
+          check(id);
+          recallFailures.add(AgentIssue.from("Memory Search","Memory",failure));
+        }
         lastToolLabel = "MEMORY_RECALL: " + memoryCall.query();
         lastToolResult = buildMemoryRecallResultDeep(memoryCall.query(), recalled);
-        working.add(new ConversationTurn("system", lastToolResult));
+        if(recallFailures.isEmpty()) failurePolicy(id).succeeded(policyKey);
+        for(AgentIssue issue:recallFailures) {
+          AgentIssue actual=failurePolicy(id).failed(policyKey,issue);
+          emitIssue(id,actual);
+          lastToolResult += "\n"+actual.result();
+        }
+        working.add(new ConversationTurn("system",lastToolResult));
       } else if (fileToolCall != null) {
         String key = "FILE_TOOL:" + fileToolCall.operation().toLowerCase(Locale.ROOT) + ":" + String.join("|", fileToolCall.args());
         if (!executedCalls.add(key)) {
@@ -697,7 +878,7 @@ MEMORY RECALL TOOL:
             // End deterministically after the second consecutive duplicate.
             if (fileMutationCompleted && cached != null && !cached.startsWith("FILE_TOOL_ERROR")) {
               System.out.println("[Main/Turn] repeated duplicate loop -> forced finalization from cached tool result");
-              finalPass = finalizeFromToolResult(id, text, model, profile,
+              finalPass = finalizeFromToolResult(id, text, model, profile, recovery,
                   new AgentCall(ModelRole.GENERAL, null,
                       "FILE_TOOL: " + fileToolCall.operation(), ""), cached);
             } else {
@@ -772,11 +953,11 @@ MEMORY RECALL TOOL:
       if (lastAgentCall != null && lastAgentResult != null) {
         System.out.println("[Main/Turn] budget exhausted -> forced finalization from last sub-agent result");
         if (pendingSpeechQueue != null) { pendingSpeechQueue.cancel(); pendingSpeechQueue = null; }
-        finalPass = finalizeFromToolResult(id, text, model, profile, lastAgentCall, lastAgentResult);
+        finalPass = finalizeFromToolResult(id, text, model, profile, recovery, lastAgentCall, lastAgentResult);
       } else if (lastToolResult != null) {
         System.out.println("[Main/Turn] budget exhausted -> forced finalization from last tool result");
         if (pendingSpeechQueue != null) { pendingSpeechQueue.cancel(); pendingSpeechQueue = null; }
-        finalPass = finalizeFromToolResult(id, text, model, profile,
+        finalPass = finalizeFromToolResult(id, text, model, profile, recovery,
             new AgentCall(ModelRole.GENERAL, null, lastToolLabel, ""), lastToolResult);
       }
     }
@@ -788,6 +969,7 @@ MEMORY RECALL TOOL:
           : "Main LLM не сформировала финальный ответ за " + maxSteps + " шагов");
     }
     if (TOOL_MARKER_PATTERN.matcher(finalPass).find()) {
+      emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
       if (pendingSpeechQueue != null) pendingSpeechQueue.cancel();
       throw new IllegalStateException("Main LLM вернула служебный вызов вместо финального ответа");
     }
@@ -798,8 +980,8 @@ MEMORY RECALL TOOL:
     screenImages.remove(id);
     commitExchange(id, text, answer, profile);
     if (suppressLongTermMemory) {
-      System.out.println("[Memory] long-term save suppressed for generation=" + id + " reason=unverified_web_result");
-      emit(id, PipelineEvent.Type.MEMORY_SKIP, "unverified_web_result");
+      System.out.println("[Memory] long-term save suppressed for generation=" + id + " reason=unverified_or_incomplete");
+      emit(id, PipelineEvent.Type.MEMORY_SKIP, "unverified_or_incomplete");
     }
     emit(id, PipelineEvent.Type.RESPONSE, answer, avatarCommands);
     for (var command : avatarCommands) {
@@ -1465,13 +1647,58 @@ MEMORY RECALL TOOL:
         || normalized.contains("status=budget_exhausted");
   }
 
+  private boolean recoverMainPass(long id,String model,List<ConversationTurn> prompt,AnswerRecovery recovery,
+      Consumer<String> chunks,java.util.function.Supplier<String> draft,Runnable discardPending) throws Exception {
+    return recovery.execute(model,prompt,
+        turns -> trackedMainPass(id, model, turns, chunks),draft,discardPending,
+        () -> compactPromptForRecovery(id,prompt),()->check(id),issue->emitIssue(id,issue));
+  }
+
+  private String trackedMainPass(long id, String model, List<ConversationTurn> prompt,
+                                 Consumer<String> chunks) throws Exception {
+    check(id);
+    publishPass(id, prompt, 0);
+    LlmService llm = services.llm();
+    double[] generated = {0};
+    long[] lastUpdate = {System.nanoTime()};
+    try {
+      return llm.generateStreaming(prompt, model, chunk -> {
+        generated[0] += ContextAccounting.estimate(chunk);
+        long now = System.nanoTime();
+        if (now - lastUpdate[0] >= 250_000_000L) {
+          publishGenerated(id, ContextAccounting.ceil(generated[0]));
+          lastUpdate[0] = now;
+        }
+        chunks.accept(chunk);
+      });
+    } finally {
+      finishPass(id, prompt, ContextAccounting.ceil(generated[0]), llm.lastTokenUsage());
+    }
+  }
+
+  private boolean compactPromptForRecovery(long id,List<ConversationTurn> prompt) throws InterruptedException {
+    check(id);
+    Set<ConversationTurn> old = Collections.newSetFromMap(new IdentityHashMap<>());
+    old.addAll(history);
+    if (old.isEmpty() || prompt.stream().noneMatch(old::contains)) return false;
+    emit(id,PipelineEvent.Type.STATUS,"Принудительная суммаризация контекста…");
+    if (!summarizeAllHistory(id)) return false;
+    check(id);
+    prompt.removeIf(turn -> old.contains(turn)
+        || ("system".equals(turn.role()) && turn.content().startsWith("[CONVERSATION SUMMARY]\n")));
+    if (!conversationSummary.isBlank()) prompt.add(Math.min(1,prompt.size()),new ConversationTurn("system",
+        "[CONVERSATION SUMMARY]\nThis is a compressed factual state of older turns. "
+        + "The latest raw user messages and corrections have priority.\n"+conversationSummary));
+    return true;
+  }
+
   /**
    * A small local model can get stuck re-emitting the exact same agent marker after the
    * specialist already returned. Finalize in a clean prompt without any tool protocol so
    * the duplicate cannot burn the remaining 8/16 loop steps.
    */
   private String finalizeFromToolResult(
-      long id, String userText, String model, Profile profile,
+      long id, String userText, String model, Profile profile, AnswerRecovery recovery,
       AgentCall call, String toolResult) throws Exception {
     check(id);
     List<ConversationTurn> prompt = new ArrayList<>();
@@ -1485,9 +1712,20 @@ Reply in the user's language.
     prompt.add(new ConversationTurn("system",
         formatReturnedResult(profile, call, toolResult)));
     appendScreenImage(id, prompt);
-    String answer = services.llm().generate(prompt, model);
-    if (answer == null) answer = "";
-    answer = answer.replaceAll(
+    emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
+    ChatStreamBatch stream = new ChatStreamBatch(chunk -> emitChatChunk(id, chunk));
+    StreamingMemoryToolFilter filter = new StreamingMemoryToolFilter(profile, null, stream);
+    try {
+      boolean complete = recoverMainPass(id,model,prompt,recovery,filter::accept,
+          filter::visibleText,filter::discardPending);
+      filter.finish();
+      if (!complete) emit(id,PipelineEvent.Type.MEMORY_SKIP,"incomplete_answer");
+    } catch (MemoryToolDetected | FileToolDetected | AgentToolDetected blocked) {
+      // The finalization phase cannot invoke another tool.
+      filter.discardPending();
+    }
+    stream.flush();
+    String answer = filter.visibleText().replaceAll(
         "(?is)\\[\\[?\\s*(?:AGENT|WEB_SEARCH|WEB_FETCH|WEB_TIME|FILE_TOOL|FILE_SEARCH|MEMORY_RECALL)\\b.*?\\]\\]?", "").trim();
     if (answer.isBlank())
       answer = "Не удалось получить данные от запрошенного инструмента. Попробуйте другой источник или повторите запрос позже.";
@@ -1549,8 +1787,19 @@ Reply in the user's language.
     }
   }
 
-  private synchronized List<ConversationTurn> context(long id, String text, String mode, Profile profile) throws InterruptedException {
-    PipelineConfig p = configs.pipeline();
+  private static final String DEVELOPMENT_WORKFLOW = """
+          DEVELOPMENT SINGLE-AGENT WORKFLOW:
+          You are the sole Main LLM for this turn. Do not delegate and do not create a separate plan/executor/final-writer pipeline.
+          Decide from the user's actual request and conversation context what to do:
+          - For conversation, questions, explanations, reviews or advice: answer normally without File Tools.
+          - When the user asks you to actually change the project (including contextual feedback on work just completed, unless they clearly ask only why/how): inspect and modify the real files yourself with File Tools.
+          Work in one continuous loop: inspect only what is needed -> call a real tool -> read its result -> continue or correct errors -> verify -> give one concise final answer.
+          Existing file: read and change it with edit/patch. Missing file: create it with write. write can replace a whole file, with history if enabled; prefer edit/apply_patch.
+          Never claim a filesystem change unless a mutating File Tool returned FILE_TOOL_RESULT.
+          If FILE_TOOL_ERROR occurs, do not surrender or promise to retry later: correct the path/anchor and retry during this turn.
+          """;
+
+  private StringBuilder stableSystemPrompt(String mode, Profile profile) {
 
     // Keep the beginning of the prompt stable. llama.cpp can then reuse the KV/prompt cache
     // for the system prompt + conversation history instead of re-evaluating a different
@@ -1631,6 +1880,12 @@ Reply in the user's language.
       stableSystem.append("\n\n").append(memoryAgentPrompt);
     }
 
+    return stableSystem;
+  }
+
+  private synchronized List<ConversationTurn> context(long id, String text, String mode, Profile profile) throws InterruptedException {
+    PipelineConfig p = configs.pipeline();
+    StringBuilder stableSystem = stableSystemPrompt(mode, profile);
     List<MemoryRecord> recalledMemories = new ArrayList<>();
     MemoryService memoryService = memory;
     MemorySettings ms = memorySettings;
@@ -1639,6 +1894,10 @@ Reply in the user's language.
       System.out.println("[Memory] Normal recall received " + recalledMemories.size() + " memories for prompt");
     }
 
+    String recallIssues=memoryIssues(id,memoryService);
+    if(!recallIssues.isBlank()) stableSystem.append("\n\n").append(recallIssues);
+    if(memoryService!=null) for(AgentIssue issue:memoryService.drainSaveIssues())
+      stableSystem.append("\n\nPREVIOUS_ASYNC_MEMORY_SAVE (background indexing; no direct retry tool):\n").append(issue.result());
     String system = stableSystem.toString();
     int pairLimit = Math.max(0, contextMessageLimit - contextMessageLimit % 2);
     boolean autoSummary = summarizeOnContextFull;
@@ -1702,18 +1961,6 @@ Reply in the user's language.
     }
     result.addAll(recent);
 
-    // The semantic memory index rejected the previous exchange (e.g. BGE-M3 input too
-    // large). The model itself must know its report was not persisted and why.
-    String semanticFailure = memoryService == null ? null : memoryService.consumeLastSemanticFailure();
-    if (semanticFailure != null && !semanticFailure.isBlank()) {
-      result.add(new ConversationTurn("system",
-          "[MEMORY WARNING] Твой предыдущий ответ НЕ сохранился в долговременную память: "
-              + "семантический индекс отклонил запись (" + semanticFailure + "). Содержание не потеряно, "
-              + "но при поиске по памяти оно не найдётся. Делай финальные отчёты компактнее "
-              + "(примерно до 1500 символов), иначе сохранение будет падать снова."));
-      System.out.println("[Memory/Context] injected MEMORY WARNING for the model: " + semanticFailure);
-    }
-
     // Dynamic FAST-memory is attached only to the current user turn. This deliberately keeps
     // all previous turns before the changing memory block, maximizing llama.cpp LCP/KV reuse.
     String currentUser = text;
@@ -1729,6 +1976,8 @@ Reply in the user's language.
         + " autoSummary=" + autoSummary
         + " summaryChars=" + conversationSummary.length()
         + " estimatedTokens=" + estimated + "/" + budgetTokens);
+    contextMemoryBlock = memoryBlock;
+    publishPass(id, result, 0);
     logMainPrompt(profile, result, recent.size(), memoryBlock.length());
 
     return result;
@@ -1793,6 +2042,7 @@ Reply in the user's language.
       check(id);
       conversationSummary = updated;
       history.clear();
+      if (!snapshot.isEmpty()) summaryCount++;
       System.out.println("[Context/Summary] full compaction messages=" + snapshot.size()
           + " summaryChars=" + updated.length());
       return true;
@@ -1827,6 +2077,7 @@ Reply in the user's language.
       }
       conversationSummary = updated.strip();
       history.subList(0, take).clear();
+      summaryCount++;
       System.out.println("[Context/Summary] updated summaryChars=" + conversationSummary.length()
           + " rawHistoryRemaining=" + history.size());
       return true;
@@ -1856,18 +2107,7 @@ Reply in the user's language.
   }
 
   private double estimateTextTokens(String value) {
-    if (value == null || value.isEmpty()) return 0;
-    double tokens = 0;
-    for (int i = 0; i < value.length(); ) {
-      int cp = value.codePointAt(i);
-      i += Character.charCount(cp);
-      if (Character.isWhitespace(cp)) tokens += 0.04;
-      else if ((cp >= 0x0400 && cp <= 0x052F) || (cp >= 0x2DE0 && cp <= 0x2DFF)) tokens += 0.50;
-      else if (cp < 128 && (Character.isLetterOrDigit(cp) || "_-./".indexOf(cp) >= 0)) tokens += 0.25;
-      else if (cp < 128) tokens += 0.35;
-      else tokens += 0.45;
-    }
-    return tokens;
+    return ContextAccounting.estimate(value);
   }
 
   private void logMainPrompt(Profile profile, List<ConversationTurn> turns, int liveHistory, int memoryBlockChars) {
@@ -2101,9 +2341,11 @@ Reply in the user's language.
         if (traceId != null) TtsTrace.log(traceId, "FILTER_VISIBLE", "visibleChars=" + visible.length()
             + " latestFragmentChars=" + text.length() + " pendingChars=" + pending.length());
       }
-      avatarFilter.accept(text);
+      if (!TOOL_MARKER_PATTERN.matcher(text).find()) avatarFilter.accept(text);
     }
 
+    /** The next generation must never complete a stale partial tool marker. */
+    private void discardPending() { pending.setLength(0); }
     private String visibleText() { return visible.toString(); }
     private String agentTextForContinuation() { return visible.toString(); }
   }
@@ -2343,7 +2585,7 @@ Reply in the user's language.
         invocation.task(), mainModel, profile, invocation.depth(), invocation);
     registry.register(AgentGraph.Node.Kind.MAIN, modelHandler)
         .register(AgentGraph.Node.Kind.MODEL_AGENT, modelHandler)
-        .register(AgentGraph.Node.Kind.MEMORY, invocation -> executeMemoryGraphNode(invocation.task()))
+        .register(AgentGraph.Node.Kind.MEMORY, invocation -> executeMemoryGraphNode(id, invocation.task()))
         .register(AgentGraph.Node.Kind.FILE_TOOLS, invocation -> executeFileGraphNode(id, profile, invocation.task()))
         .register(AgentGraph.Node.Kind.COMMAND_TOOLS, invocation -> executeCommandGraphNode(id, invocation.task()))
         .register(AgentGraph.Node.Kind.VISION, invocation -> executeVisionNode(id, invocation))
@@ -2371,6 +2613,23 @@ Reply in the user's language.
 
   private String executeGraphRoute(long id, GraphExecution execution, AgentCall call,
                                    int depth, AgentGraph.RouteType type, AgentRouter.Budget callBudget) throws Exception {
+    AgentIssue blocked=failurePolicy(id).before(failureKey(call));
+    if(blocked!=null) return issueResult(call,blocked);
+    AgentGraph.Node node=execution.session().graph().nodes().get(call.targetId());
+    String label=node==null?call.role().title():node.label();
+    String model=node==null?call.modelKey():node.modelKey();
+    try {
+      return executeGraphRouteUnchecked(id,execution,call,depth,type,callBudget);
+    } catch(AgentRouter.LocalBudgetExceeded exhausted) {
+      if(callBudget!=null) throw exhausted;
+      return failedAgent(id,call,label,model,exhausted);
+    } catch(Exception failure) {
+      return failedAgent(id,call,label,model,failure);
+    }
+  }
+
+  private String executeGraphRouteUnchecked(long id, GraphExecution execution, AgentCall call,
+                                   int depth, AgentGraph.RouteType type, AgentRouter.Budget callBudget) throws Exception {
     AgentRouter.Session session = execution.session();
     System.out.println("[GraphRoute] generation=" + id + " depth=" + depth + " type=" + type
         + " source=" + call.sourceId() + " target=" + call.targetId() + " raw=" + call.raw());
@@ -2385,6 +2644,8 @@ Reply in the user's language.
           ? session.dispatch(execution.registry(), call.sourceId(), call.targetId(), type, call.task(), depth)
           : session.dispatch(execution.registry(), call.sourceId(), call.targetId(), type, call.task(), depth, callBudget);
       System.out.println("[GraphRoute] handler result target=" + target.id() + ":\n" + result);
+      result=checkAgentResult(id,call,target.label(),target.modelKey(),result);
+      if(result.contains("AGENT_ERROR\n")) return result;
       if (target.kind() == AgentGraph.Node.Kind.VISION) return result; // Image is delivered directly to Main, not to text-only agents.
       // DATA routes are automatic continuations; TASK routes are advertised to model agents.
       // Required Web Search DATA is consumed by its iterative controller adapter, never a second model call.
@@ -2396,6 +2657,8 @@ Reply in the user's language.
         AgentCall nested = new AgentCall(next.role(), next.modelKey(), result,
             "[AUTO_FORWARD]", target.id(), next.id());
         String nextResult = executeGraphRoute(id, execution, nested, depth + 1, AgentGraph.RouteType.DATA);
+        if(nextResult.contains("AGENT_ERROR\n")) return target.kind()==AgentGraph.Node.Kind.WEB_SEARCH
+            ? "WEB_SEARCH_RESULT\nstatus=ERROR\nverified=false\n"+nextResult : nextResult;
         if (!forwarded.isEmpty()) forwarded.append("\n\n");
         forwarded.append(nextResult).append("\n[Источник результата: ").append(next.label()).append("]");
       }
@@ -2412,15 +2675,6 @@ Reply in the user's language.
         System.out.println("[GraphRoute] rendered RESULT " + target.id() + " -> " + call.sourceId() + ":\n" + result);
       }
       return result;
-    } catch (AgentRouter.RouteRejected rejected) {
-      System.out.println("[GraphRoute] rejected target=" + target.id() + " error=" + rejected);
-      // A missing route or exhausted budget is feedback to the requesting agent, not an HTTP failure.
-      if (target.kind() == AgentGraph.Node.Kind.WEB_SEARCH)
-        return "WEB_SEARCH_RESULT\nstatus=ROUTE_BLOCKED\nverified=false\nretryable=false\nmessage=" + rejected.getMessage();
-      throw rejected;
-    } catch (Exception failure) {
-      System.out.println("[GraphRoute] failed target=" + target.id() + " error=" + failure);
-      throw failure;
     } finally {
       emit(id, PipelineEvent.Type.THINK_END, target.label() + " finished");
     }
@@ -2522,15 +2776,23 @@ Reply in the user's language.
     }
   }
 
-  private String executeMemoryGraphNode(String query) throws Exception {
+  private String executeMemoryGraphNode(long id,String query) throws Exception {
     MemoryService service = memory;
     MemorySettings settings = memorySettings;
     if (service == null || settings == null) throw new IllegalStateException("Memory Search недоступен");
     List<MemoryRecord> records = service.search(query, settings.maxResults.get(), settings.minScore.get());
+    List<AgentIssue> failures=service.drainOperationIssues();
+    if(records.isEmpty() && !failures.isEmpty()) {
+      AgentIssue issue=failures.get(0);
+      throw new AgentIssue.Failure(issue);
+    }
+    StringBuilder diagnostics=new StringBuilder();
+    for(AgentIssue issue:failures) { emitIssue(id,issue); diagnostics.append("\n").append(issue.result()); }
+    String issues=diagnostics.toString();
     if (records.isEmpty()) return "Memory Search: ничего не найдено.";
     StringBuilder out = new StringBuilder("Memory Search results:\n");
     for (MemoryRecord record : records) out.append("- ").append(record.text()).append('\n');
-    return out.toString();
+    return out.toString()+issues;
   }
 
   private String executeFileGraphNode(long id, Profile profile, String task) throws Exception {
@@ -2604,10 +2866,14 @@ Reply in the user's language.
   }
 
   private String executeSubAgent(long id, AgentCall call, String model, Profile profile) throws Exception {
-    if (call.targetId() != null && !call.targetId().isBlank())
-      return executeGraphRoute(id, call, model, profile, 1);
+    if (call.targetId() != null && !call.targetId().isBlank()) {
+      try { return executeGraphRoute(id, call, model, profile, 1); }
+      catch(Exception failure) { return failedAgent(id,call,call.role().title(),call.modelKey(),failure); }
+    }
+    AgentIssue blocked=failurePolicy(id).before(failureKey(call));
+    if(blocked!=null) return issueResult(call,blocked);
     if (agentGraphs.containsKey(profile == null ? Profile.NORMAL : profile))
-      throw new AgentRouter.RouteRejected("Вызов агента без разрешённого маршрута: " + call.role());
+      return failedAgent(id,call,call.role().title(),call.modelKey(),new AgentRouter.RouteRejected("Вызов агента без разрешённого маршрута: " + call.role()));
     String display = call.role() == ModelRole.GENERAL && call.modelKey() != null
         ? generalAgentName(profile, call.modelKey())
         : call.role().title();
@@ -2647,10 +2913,10 @@ Reply in the user's language.
       System.out.println("[SubAgent] ===== RESULT role=" + call.role() + " generation=" + id
           + " profile=" + profile.label() + " chars=" + result.length() + " =====\n"
           + result + "\n[SubAgent] ===== /RESULT =====");
-      return result;
+      return checkAgentResult(id,call,display,call.modelKey(),result);
     } catch (Exception failure) {
       System.out.println("[SubAgent] FAILED role=" + call.role() + " generation=" + id + " error=" + failure);
-      throw failure;
+      return failedAgent(id,call,display,call.modelKey()==null?model:call.modelKey(),failure);
     } finally {
       emit(id, PipelineEvent.Type.THINK_END, display + " finished");
     }
@@ -3175,10 +3441,22 @@ Reply in the user's language.
    *  The final response still goes through the existing validation, memory and speech paths.
    */
   private void emitToolProgress(long id, String prefix) throws InterruptedException {
-    if (prefix == null || prefix.isBlank()) return;
+    if (prefix == null || prefix.isBlank()) {
+      emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
+      return;
+    }
     String visible = com.neuralsoul.avatar.AvatarTags.clean(prefix, command -> {}).strip();
     if (!visible.isBlank() && !TOOL_MARKER_PATTERN.matcher(visible).find())
       emit(id, PipelineEvent.Type.PROGRESS_TEXT, visible);
+    else emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
+  }
+
+  private void emitChatChunk(long id, String text) {
+    try { emit(id, PipelineEvent.Type.CHUNK, text); }
+    catch (InterruptedException cancelled) {
+      Thread.currentThread().interrupt();
+      throw new CancellationException("Операция отменена");
+    }
   }
 
   private void emit(long id, PipelineEvent.Type type, String text) throws InterruptedException {
@@ -3237,8 +3515,10 @@ Reply in the user's language.
                 result.completeExceptionally(e);
               } finally {
                 graphExecutions.remove(id);
+                agentFailures.remove(id);
                 screenImages.remove(id);
                 clearActiveRequest(id);
+                finishContextTurn(id);
               }
             });
     return result;
@@ -3287,6 +3567,7 @@ Reply in the user's language.
     }
     activeRequestGeneration = -1;
     activeRequestText = "";
+    publishIdleContext();
     return !interruptedUser.isBlank();
   }
 
@@ -3311,6 +3592,7 @@ Reply in the user's language.
     }
     activeRequestGeneration = -1;
     activeRequestText = "";
+    publishIdleContext();
   }
 
   /**
@@ -3338,6 +3620,9 @@ Reply in the user's language.
     int count = history.size() + (conversationSummary.isBlank() ? 0 : 1);
     history.clear();
     conversationSummary = "";
+    summaryCount = 0;
+    lastMainUsage = null;
+    publishIdleContext();
     System.out.println("[Context] clear reason=explicitClear pipeline=" + System.identityHashCode(this)
         + " removed=" + count + " persisted=true");
     return count;
@@ -3350,6 +3635,9 @@ Reply in the user's language.
         + " summaryChars=" + conversationSummary.length());
     history.clear();
     conversationSummary = "";
+    summaryCount = 0;
+    lastMainUsage = null;
+    publishIdleContext();
   }
 
   @Override
@@ -3364,6 +3652,7 @@ Reply in the user's language.
     stop();
     executor.shutdownNow();
     listeners.clear();
+    contextListeners.clear();
   }
 
   public static String message(Throwable error) {

@@ -337,6 +337,7 @@ final class SystemLifecycleController {
                 pipeline.setMainContextWindowTokens(config.ctxSize());
                 pipeline.setMainOutputReserve(config.maxOutputTokens());
                 pipeline.setSummarizeOnContextFull(state.memorySettings.summarizeOnContextFull.get());
+                pipeline.setForceAnswerRecovery(state.forceAnswerRecovery.get());
                 pipeline.setMainParallel(config.parallel());
                 pipeline.setPromptSnapshot(
                     state.personalityPrompt(Profile.NORMAL).get(),

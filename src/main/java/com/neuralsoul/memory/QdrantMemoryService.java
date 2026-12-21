@@ -1,6 +1,7 @@
 package com.neuralsoul.memory;
 
 import com.neuralsoul.service.http.Json;
+import com.neuralsoul.model.AgentIssue;
 import java.net.*;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
@@ -20,7 +21,18 @@ public final class QdrantMemoryService implements MemoryService {
   private final URI base;
   private volatile boolean semanticEnabled = true;
   /** Last semantic (BGE) save failure, model-readable; consumed by the next context build. */
-  private volatile String lastSemanticFailure;
+  private final ThreadLocal<List<AgentIssue>> operationIssues = ThreadLocal.withInitial(ArrayList::new);
+  private final Deque<AgentIssue> savedIssues = new ArrayDeque<>();
+  private void saveIssue(AgentIssue issue) {
+    operationIssues.get().add(issue);
+    synchronized(savedIssues) { if(savedIssues.size()>=32) savedIssues.removeFirst(); savedIssues.addLast(issue); }
+  }
+  @Override public List<AgentIssue> drainOperationIssues() {
+    List<AgentIssue> result=List.copyOf(operationIssues.get()); operationIssues.remove(); return result;
+  }
+  @Override public List<AgentIssue> drainSaveIssues() {
+    synchronized(savedIssues) { List<AgentIssue> result=List.copyOf(savedIssues); savedIssues.clear(); return result; }
+  }
 
   public QdrantMemoryService(LocalMemoryService local, String baseUrl) {
     this(local, baseUrl, "neuralsoul_memory", "neuralsoul_memory_bge_m3");
@@ -38,26 +50,29 @@ public final class QdrantMemoryService implements MemoryService {
   public boolean isSemanticEnabled() { return semanticEnabled; }
 
   public List<MemoryRecord> all(){return local.all();}
-  public void add(String text){
+  public synchronized void add(String text){
+    operationIssues.remove();
     System.out.println("[Memory] ADD requested text=" + abbrev(text, 220));
     local.add(text);
     upsertNewest();
   }
-  public void delete(String id){
+  public synchronized void delete(String id){
     // Qdrant point deletion is a POST action with a PointIdsList selector.
     request("POST","collections/"+collection+"/points/delete?wait=true", Json.write(Map.of("points",List.of(id))));
-    // Semantic index may hold the record split into "#pN" chunk points after a
-    // too-large embedding retry; delete those alongside the base id.
-    List<Object> semanticIds=new ArrayList<>();
-    semanticIds.add(id);
-    for(int i=1;i<=8;i++) semanticIds.add(id+"#p"+i);
-    try { request("POST","collections/"+bgeCollection+"/points/delete?wait=true", Json.write(Map.of("points",semanticIds))); } catch (Exception e) { System.out.println("[Memory/BGE] delete warning: "+e); }
+    // Filter by the original record id, independent of how many chunks were created.
+    try {
+      request("POST","collections/"+bgeCollection+"/points/delete?wait=true",
+          Json.write(Map.of("filter",parentFilter(id,List.of()))));
+    } catch(Exception e) { if(!String.valueOf(e).contains("HTTP 404")) throw e; }
+
     local.delete(id);
   }
-  public void clear(){
+  public synchronized void clear(){
     System.out.println("[Memory] CLEAR requested collection=" + collection
         + " bgeCollection=" + bgeCollection + " localRecords=" + local.all().size());
     local.clear();
+    synchronized(savedIssues) { savedIssues.clear(); }
+    operationIssues.remove();
     request("DELETE","collections/"+collection,null);
     try{request("DELETE","collections/"+bgeCollection,null);}catch(Exception e){
       System.out.println("[Memory/BGE] clear warning: " + e);
@@ -74,7 +89,7 @@ public final class QdrantMemoryService implements MemoryService {
   public void importXlsx(Path p)throws Exception{local.importXlsx(p);synchronize();}
   public void exportXlsx(Path p)throws Exception{local.exportXlsx(p);}
   public CompletableFuture<String> summarize(Instant f,Instant t){return local.summarize(f,t);}
-  public void flushConversation(List<String> m){
+  public synchronized void flushConversation(List<String> m){
     System.out.println("[Memory] FLUSH conversation messages=" + (m == null ? 0 : m.size())
         + " localBefore=" + local.all().size());
     local.flushConversation(m);
@@ -92,7 +107,7 @@ public final class QdrantMemoryService implements MemoryService {
     if(query==null||query.isBlank()||limit<=0)return List.of();
     System.out.println("[Memory] ===== FAST RECALL =====");
     System.out.println("[Memory] Query: "+query+" · limit="+limit+" · minScore="+minScore);
-    List<ScoredMemory> hits=searchCollection(collection, floats(vectorizer.vectorize(query)), limit, "FAST");
+    List<ScoredMemory> hits=searchCollection(collection, floats(vectorizer.vectorize(query)), limit, "FAST",operationIssues.get());
     List<MemoryRecord> result=hits.stream()
         .filter(h -> h.score>=minScore)
         .limit(limit)
@@ -110,17 +125,19 @@ public final class QdrantMemoryService implements MemoryService {
     System.out.println("[Memory] Query: "+query+" · limit="+limit+" · minScore="+minScore);
     long started=System.nanoTime();
 
+    Queue<AgentIssue> issues = new ConcurrentLinkedQueue<>();
     CompletableFuture<List<ScoredMemory>> fast=CompletableFuture.supplyAsync(
-        () -> searchCollection(collection, floats(vectorizer.vectorize(query)), limit, "FAST"), recallPool);
+        () -> searchCollection(collection, floats(vectorizer.vectorize(query)), limit, "FAST",issues), recallPool);
     CompletableFuture<List<ScoredMemory>> semantic = semanticEnabled
         ? CompletableFuture.supplyAsync(() -> {
-      try { return searchCollection(bgeCollection, floats(bge.embed(query)), limit, "BGE"); }
-      catch(Exception e){ System.out.println("[Memory/BGE] recall failed: "+e); return List.of(); }
+      try { return searchCollection(bgeCollection, floats(bge.embed(query)), limit, "BGE",issues); }
+      catch(Exception e){ System.out.println("[Memory/BGE] recall failed: "+e); issues.add(AgentIssue.from("Memory Search","BGE-M3",e)); return List.of(); }
         }, recallPool)
         : CompletableFuture.completedFuture(List.of());
 
     List<ScoredMemory> fastHits=fast.join();
     List<ScoredMemory> bgeHits=semantic.join();
+    operationIssues.get().addAll(issues);
     Map<String,ScoredMemory> merged=new LinkedHashMap<>();
     // BGE is semantic evidence; fast hash keeps the existing threshold behavior.
     for(ScoredMemory hit:bgeHits) merged.merge(hit.record.id(),hit,(a,b)->a.score>=b.score?a:b);
@@ -134,7 +151,7 @@ public final class QdrantMemoryService implements MemoryService {
     return result;
   }
 
-  private List<ScoredMemory> searchCollection(String collection,List<Double> vector,int limit,String source){
+  private List<ScoredMemory> searchCollection(String collection,List<Double> vector,int limit,String source,Collection<AgentIssue> issues){
     try{
       Map<String,Object> payload=new LinkedHashMap<>();
       payload.put("vector",vector); payload.put("limit",limit); payload.put("with_payload",true);
@@ -152,7 +169,7 @@ public final class QdrantMemoryService implements MemoryService {
         }catch(Exception e){System.out.println("[Memory/"+source+"] bad payload: "+e);}
       }
       return hits;
-    }catch(Exception e){System.out.println("[Memory/"+source+"] search failed: "+e);return List.of();}
+    }catch(Exception e){System.out.println("[Memory/"+source+"] search failed: "+e);issues.add(AgentIssue.from("Memory Search","Qdrant "+source,e));return List.of();}
   }
 
   private record ScoredMemory(MemoryRecord record,double score,String source) {}
@@ -176,7 +193,8 @@ public final class QdrantMemoryService implements MemoryService {
         System.out.println("[Memory] upsertNewest skipped: local memory is empty");
       }
     }
-    catch(Exception e){System.out.println("[Memory] Qdrant upsert failed: "+e);}
+    catch(CancellationException e){throw e;}
+    catch(Exception e){System.out.println("[Memory] Qdrant upsert failed: "+e);saveIssue(AgentIssue.from("Memory Save","Qdrant",e).withMessage("Локальная запись сохранена; индекс не обновлён."));}
   }
   private void ensureBgeCollection() throws Exception {
     HttpResponse<String> get=send("GET","collections/"+bgeCollection,null);
@@ -202,63 +220,58 @@ public final class QdrantMemoryService implements MemoryService {
     String body=Json.write(Map.of("points",List.of(point)));
     request("PUT","collections/"+collection+"/points?wait=true",body);
     if (!semanticEnabled) return;
+    List<AgentIssue> splits=new ArrayList<>();
+    String model="BGE-M3";
     try {
       ensureBgeCollection();
-      upsertSemantic(r.id(), r.text(), point.get("payload"));
-      lastSemanticFailure = null;
-    } catch(Exception e) {
-      System.out.println("[Memory/BGE] upsert failed, fast index kept: "+e);
-      String reason = describeSemanticFailure(e);
-      // BGE-M3 rejects inputs above its embedding batch size (512 tokens by default).
-      // Split the record into smaller parts and index each part, so long reports are
-      // not silently lost from semantic recall.
-      if (isTooLargeError(e) && r.text().length() > 600) {
-        try {
-          int n = 0;
-          for (String part : splitForEmbedding(r.text())) {
-            n++;
-            upsertSemantic(r.id() + "#p" + n, part, point.get("payload"));
-          }
-          lastSemanticFailure = null;
-          System.out.println("[Memory/BGE] upsert recovered: text split into " + n + " parts");
-        } catch(Exception e2) {
-          System.out.println("[Memory/BGE] chunked upsert failed: "+e2);
-          lastSemanticFailure = reason;
-        }
-      } else {
-        lastSemanticFailure = reason;
+      List<float[]> vectors=new ArrayList<>();
+      embedParts(r.text(),vectors,splits,0);
+      List<Map<String,Object>> points=new ArrayList<>();
+      List<String> ids=new ArrayList<>();
+      for(int i=0;i<vectors.size();i++){
+        String id=vectors.size()==1?r.id():chunkId(r.id(),i+1);
+        ids.add(id);
+        points.add(Map.of("id",id,"vector",floats(vectors.get(i)),"payload",point.get("payload")));
       }
+      model="Qdrant BGE";
+      // Write all new points before removing outdated chunks; a failed embedding never erases the previous index.
+      request("PUT","collections/"+bgeCollection+"/points?wait=true",Json.write(Map.of("points",points)));
+      request("POST","collections/"+bgeCollection+"/points/delete?wait=true",
+          Json.write(Map.of("filter",parentFilter(r.id(),ids))));
+      if(!splits.isEmpty()) saveIssue(splits.get(0).recovered("Сохранено автоматически: "+vectors.size()+" частей. Повтор не требуется."));
+    } catch(Exception e) {
+      if(e instanceof CancellationException) throw e;
+      if(e instanceof InterruptedException) { Thread.currentThread().interrupt(); throw e; }
+      System.out.println("[Memory/BGE] upsert failed, fast index kept: "+e);
+      if(!splits.isEmpty() && !model.equals("BGE-M3")) saveIssue(splits.get(0));
+      saveIssue(AgentIssue.from("Memory Save",model,e).withMessage("Локальная запись и FAST сохранены; семантический индекс не полностью обновлён."));
     }
   }
 
-  private void upsertSemantic(String id,String text,Object payload)throws Exception{
-    ensureBgeCollection();
-    Map<String,Object> semantic=new LinkedHashMap<>();
-    semantic.put("id",id);
-    semantic.put("vector",floats(bge.embed(text)));
-    semantic.put("payload",payload);
-    request("PUT","collections/"+bgeCollection+"/points?wait=true",Json.write(Map.of("points",List.of(semantic))));
+  static String chunkId(String parent,int part) {
+    return UUID.nameUUIDFromBytes((parent+"#p"+part).getBytes(StandardCharsets.UTF_8)).toString();
   }
-
-  /**
-   * True when the embedding server rejected the input because it exceeds the
-   * physical batch size ("input (N tokens) is too large to process...").
-   */
-  private static boolean isTooLargeError(Exception e){
-    return String.valueOf(e).contains("is too large to process");
+  static Map<String,Object> parentFilter(String id,List<String> keep) {
+    Map<String,Object> filter=new LinkedHashMap<>();
+    filter.put("must",List.of(Map.of("key","id","match",Map.of("value",id))));
+    if(!keep.isEmpty()) filter.put("must_not",List.of(Map.of("has_id",keep)));
+    return filter;
   }
-
-  /** Model-readable reason line; used to tell the Main LLM why a memory save failed. */
-  private static String describeSemanticFailure(Exception e){
-    String m=String.valueOf(e);
-    java.util.regex.Matcher t=java.util.regex.Pattern
-        .compile("input \\((\\d+) tokens\\) is too large to process[^\\\\\"]*(?:batch size: (\\d+))?")
-        .matcher(m);
-    if (t.find()) {
-      String batch = t.group(2) == null ? "" : " (лимит батча: " + t.group(2) + " токенов)";
-      return "запись " + t.group(1) + " токенов слишком длинная для эмбеддинга" + batch;
+  private void embedParts(String text,List<float[]> vectors,List<AgentIssue> splits,int depth) throws Exception {
+    if(Thread.currentThread().isInterrupted()) throw new InterruptedException();
+    try { vectors.add(bge.embed(text)); }
+    catch(Exception e) {
+      AgentIssue issue=AgentIssue.from("Memory Save","BGE-M3",e);
+      if(!"TOKEN_LIMIT".equals(issue.type()) || depth>=20 || text.codePointCount(0,text.length())<2 || vectors.size()>=1024) throw e;
+      if(splits.isEmpty()) splits.add(issue);
+      int midpoint=text.offsetByCodePoints(0,text.codePointCount(0,text.length())/2);
+      int boundary=Math.max(text.lastIndexOf(' ',midpoint),text.lastIndexOf('\n',midpoint));
+      int cut=boundary>midpoint/2 ? boundary+1 : midpoint;
+      if(cut>0 && cut<text.length() && Character.isHighSurrogate(text.charAt(cut-1))) cut--;
+      if(cut<=0 || cut>=text.length()) throw e;
+      embedParts(text.substring(0,cut),vectors,splits,depth+1);
+      embedParts(text.substring(cut),vectors,splits,depth+1);
     }
-    return m.length() > 200 ? m.substring(0, 200) + "…" : m;
   }
 
   /** Splits text into parts of ~1200 chars at line/space boundaries for BGE embedding. */
@@ -280,12 +293,6 @@ public final class QdrantMemoryService implements MemoryService {
     return parts;
   }
 
-  @Override
-  public String consumeLastSemanticFailure(){
-    String f=lastSemanticFailure;
-    lastSemanticFailure=null;
-    return f;
-  }
   private List<Double> floats(float[] v){List<Double>x=new ArrayList<>(v.length);for(float f:v)x.add((double)f);return x;}
   private String request(String method,String path,String body){
     try{
@@ -293,10 +300,11 @@ public final class QdrantMemoryService implements MemoryService {
       if(r.statusCode()<200||r.statusCode()>=300)
         throw new IllegalStateException("Qdrant HTTP "+r.statusCode()+": "+r.body());
       return r.body();
-    }catch(Exception e){throw new IllegalStateException(e);}
+    }catch(InterruptedException e){Thread.currentThread().interrupt();throw new java.util.concurrent.CancellationException("Qdrant interrupted");}
+    catch(Exception e){throw new IllegalStateException(e);}
   }
   private HttpResponse<String> send(String method,String path,String body)throws Exception{
-    HttpRequest.Builder b=HttpRequest.newBuilder(base.resolve(path)).header("Content-Type","application/json");
+    HttpRequest.Builder b=HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(30)).header("Content-Type","application/json");
     b.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body,StandardCharsets.UTF_8));
     return http.send(b.build(),HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
   }

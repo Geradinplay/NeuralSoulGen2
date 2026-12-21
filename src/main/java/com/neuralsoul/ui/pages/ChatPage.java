@@ -26,6 +26,8 @@ import javafx.collections.MapChangeListener;
 public final class ChatPage extends BorderPane {
   private final VBox conversation = new VBox(10);
   private final ScrollPane scroll;
+  private final ChatScrollAnchor scrollAnchor;
+  private final ChatFeedRows feedRows;
   private final ChatDropOverlay dropOverlay;
   private final VBox planPanel = new VBox(8);
   private final TextArea planArea = new TextArea();
@@ -45,19 +47,26 @@ public final class ChatPage extends BorderPane {
     expressions.selectedProperty().bindBidirectional(state.showChatExpressions);
     CheckMenuItem toolCalls = new CheckMenuItem("Отображать вызовы инструментов");
     toolCalls.selectedProperty().bindBidirectional(state.showChatToolCalls);
-    display.getItems().addAll(animations, expressions, toolCalls);
+    CheckMenuItem recoverable = new CheckMenuItem("Восстановимые ошибки");
+    CheckMenuItem fatal = new CheckMenuItem("Критические ошибки");
+    recoverable.selectedProperty().bindBidirectional(state.showChatRecoverableErrors);
+    fatal.selectedProperty().bindBidirectional(state.showChatFatalErrors);
+    display.getItems().addAll(animations, expressions, toolCalls, new SeparatorMenuItem(), recoverable, fatal);
     display.getStyleClass().add("chat-display-menu");
     display.setMinHeight(34);
     display.setPopupSide(Side.BOTTOM);
     Label title = (Label) header.getChildren().remove(0);
-    HBox titleRow = Ui.row(title, Ui.spacer(), display);
+    HBox titleRow = Ui.row(title, Ui.spacer(), new ContextIndicator(state), display);
     titleRow.setAlignment(Pos.CENTER_LEFT);
     header.getChildren().add(0, titleRow);
     header.setSpacing(10);
     setTop(header);
     conversation.setPadding(new Insets(12, 24, 8, 24));
     scroll = Ui.scroll(conversation);
+    scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+    scrollAnchor = new ChatScrollAnchor(scroll, conversation);
     StackPane chatCenter = new StackPane(scroll);
+    scrollAnchor.observeInput(chatCenter);
     chatCenter.setMinSize(0, 0);
     ChatAttachmentRail rail = new ChatAttachmentRail(state, chatCenter);
     StackPane.setAlignment(rail, Pos.TOP_RIGHT);
@@ -67,118 +76,99 @@ public final class ChatPage extends BorderPane {
     dropOverlay = new ChatDropOverlay(state, this);
     getChildren().add(dropOverlay);
     buildPlanPanel(state);
-    Runnable render =
-        () -> {
-          conversation.getChildren().clear();
-          if (state.messages.isEmpty())
-            conversation
-                .getChildren()
-                .add(
-                    Ui.card(
-                        state.displayName(),
-                        selectableText("Привет! Напиши сообщение внизу, чтобы начать разговор.", false)));
-          ChatDiffLayout.Layout diffLayout = ChatDiffLayout.group(state.messages);
-          for (int messageIndex = 0; messageIndex < state.messages.size(); messageIndex++) {
-            if (diffLayout.embedded().contains(messageIndex)) continue;
-            ChatMessage m = state.messages.get(messageIndex);
-            boolean thinking = "Think".equals(m.author());
-            Node body = "File Diff".equals(m.author()) ? diffBlock(m.text()) : renderReplyTimeline(m, thinking, state.showChatToolCalls.get());
-            String author = m.author() == null || m.author().isBlank() ? "Generating" : m.author();
-            if ("Nina".equals(author)) author = state.displayName();
-            boolean userMessage = "Вы".equals(m.author());
-            // User messages mirror the assistant layout on the right.
-            boolean nina = "Nina".equals(m.author());
-            VBox bubble = Ui.card(userMessage || nina ? "" : (thinking ? "Think" : author));
-            if (nina) {
-              FlowPane tags = avatarTags(state, m);
-              if (!tags.getChildren().isEmpty()) bubble.getChildren().add(tags);
-            }
-            if (!userMessage || !m.text().isBlank()) bubble.getChildren().add(body);
-            if (userMessage && !m.attachments().isEmpty())
-              bubble.getChildren().add(SentAttachmentCards.create(m.attachments(), state.lightTheme.get()));
-            MenuItem copyMessage = new MenuItem("Копировать сообщение (Markdown)");
-            copyMessage.setOnAction(e -> SelectableTextFlow.copy(m.text()));
-            NeuralContextMenu messageMenu = new NeuralContextMenu(copyMessage);
-            bubble.setOnContextMenuRequested(e -> {
-              messageMenu.show(bubble,e.getScreenX(),e.getScreenY()); e.consume();
-            });
-            for (ChatMessage change : diffLayout.attachments().getOrDefault(messageIndex, List.of())) {
-              VBox inlineDiff = new VBox(6, Ui.label("File Diff", "card-title"), diffBlock(change.text()));
-              inlineDiff.setMinWidth(0);
-              inlineDiff.setFillWidth(true);
-              bubble.getChildren().addAll(new Separator(), inlineDiff);
-            }
-            bubble.getStyleClass().add(
-                thinking ? "think-bubble" : (userMessage ? "user-bubble" : "assistant-bubble"));
-            if (thinking) {
-              bubble.setMaxWidth(680);
-              UiStyles.thinkingBubble(bubble);
-            }
-            if (userMessage) {
-              double preferred = Math.max(userBubbleWidth(m.text()),
-                  Math.min(720, 28 + m.attachments().size() * 72.0));
-              bubble.setMinWidth(0);
-              bubble.setPrefWidth(preferred);
-              bubble.setMaxWidth(720);
-              bubble.setPadding(new Insets(10, 14, 10, 14));
-              UiStyles.userBubble(bubble);
-
-              VBox message = new VBox(5, Ui.label("Вы", "card-title"), bubble);
-              message.setAlignment(Pos.TOP_RIGHT);
-              message.setMinWidth(0);
-              message.setPrefWidth(preferred);
-              message.setMaxWidth(720);
-              if (m.hasVisibleContent()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")), "muted"));
-              StackPane avatar = new StackPane(Ui.label("В", "card-title"));
-              avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
-              avatar.getStyleClass().add("chat-user-avatar");
-              HBox row = new HBox(10, message, avatar);
-              row.setAlignment(Pos.TOP_RIGHT);
-              row.setFillHeight(false);
-              conversation.getChildren().add(row);
-            } else if (nina) {
-              bubble.setPadding(new Insets(12));
-              StackPane avatar = new StackPane(Icons.of("spark"));
-              avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
-              avatar.setStyle("-fx-background-color:#293044;-fx-background-radius:10;");
-              VBox message = new VBox(5, Ui.label(author,"card-title"), bubble);
-              if (m.hasVisibleContent()) message.getChildren().add(messageFooter(m));
-              message.setMinWidth(0);
-              HBox.setHgrow(message, Priority.ALWAYS);
-              HBox row = new HBox(10,avatar,message);
-              row.setAlignment(Pos.TOP_LEFT);
-              conversation.getChildren().add(row);
-            } else {
-              conversation.getChildren().add(bubble);
-            }
-          }
-          // The approval card lives at the end of the feed; streaming re-renders must keep it.
-          if (pendingPermissionCard != null) conversation.getChildren().add(pendingPermissionCard);
-        };
-    state.messages.addListener(
-        (ListChangeListener<ChatMessage>) c -> {
-          // Auto-scroll only when a new message/bubble is appended.
-          // Streaming chunks replace the existing assistant message, so they must not
-          // steal the user's scroll position while Nina is generating.
-          boolean appended = false;
-          boolean atBottom = scroll.getVvalue() >= 0.98;
-          while (c.next()) {
-            if (c.wasAdded() && !c.wasRemoved()) {
-              appended = true;
-            }
-          }
-          render.run();
-          if (appended || atBottom) {
-            javafx.application.Platform.runLater(() -> scroll.setVvalue(1));
-          }
-        });
-    state.assistantDisplayName.addListener((o, a, b) -> render.run());
+    feedRows = new ChatFeedRows(conversation, (message,diffs)->messageRow(state,message,diffs),
+        ()->Ui.card(state.displayName(),selectableText("Привет! Напиши сообщение внизу, чтобы начать разговор.",false)));
+    Runnable render=()->refreshFeed(state,true);
+    state.messages.addListener((ListChangeListener<ChatMessage>) change -> refreshFeed(state,false));
+    state.assistantDisplayName.addListener((o,a,b)->render.run());
+    state.showChatRecoverableErrors.addListener((o,a,b)->render.run());
+    state.showChatFatalErrors.addListener((o,a,b)->render.run());
     state.showChatToolCalls.addListener((o,a,b)->render.run());
     state.showChatAnimations.addListener((o,a,b)->render.run());
     state.showChatExpressions.addListener((o,a,b)->render.run());
     state.lightTheme.addListener((o,a,b)->render.run());
-    state.avatarEmotions.addListener((MapChangeListener<String,String>) change -> render.run());
+    state.avatarEmotions.addListener((MapChangeListener<String,String>) change->render.run());
     render.run();
+  }
+
+  private void refreshFeed(AppState state,boolean invalidate) {
+    scrollAnchor.beforeChange();
+    feedRows.render(state.messages,pendingPermissionCard,invalidate);
+  }
+
+  private Node messageRow(AppState state,ChatMessage m,List<ChatMessage> legacyDiffs) {
+    boolean thinking = "Think".equals(m.author());
+    Node body = "Вы".equals(m.author()) ? renderUserText(m.text())
+        : "File Diff".equals(m.author()) ? diffBlock(m.text()) : renderReplyTimeline(m, thinking, state);
+    String author = m.author() == null || m.author().isBlank() ? "Generating" : m.author();
+    if ("Nina".equals(author)) author = state.displayName();
+    boolean userMessage = "Вы".equals(m.author());
+    // User messages mirror the assistant layout on the right.
+    boolean nina = "Nina".equals(m.author());
+    VBox bubble = Ui.card(userMessage || nina ? "" : (thinking ? "Think" : author));
+    if (nina) {
+      FlowPane tags = avatarTags(state, m);
+      if (!tags.getChildren().isEmpty()) bubble.getChildren().add(tags);
+    }
+    if (!userMessage || !m.text().isBlank()) bubble.getChildren().add(body);
+    if (userMessage && !m.attachments().isEmpty())
+      bubble.getChildren().add(SentAttachmentCards.create(m.attachments(), state.lightTheme.get()));
+    MenuItem copyMessage = new MenuItem("Копировать сообщение (Markdown)");
+    copyMessage.setOnAction(e -> SelectableTextFlow.copy(m.text()));
+    NeuralContextMenu messageMenu = new NeuralContextMenu(copyMessage);
+    bubble.setOnContextMenuRequested(e -> {
+      messageMenu.show(bubble,e.getScreenX(),e.getScreenY()); e.consume();
+    });
+    for (ChatMessage change : legacyDiffs) {
+      VBox inlineDiff = new VBox(6, Ui.label("File Diff", "card-title"), diffBlock(change.text()));
+      inlineDiff.setMinWidth(0);
+      inlineDiff.setFillWidth(true);
+      bubble.getChildren().addAll(new Separator(), inlineDiff);
+    }
+    SelectableTextFlow.installMessage(bubble, m.text());
+    bubble.getStyleClass().add(
+        thinking ? "think-bubble" : (userMessage ? "user-bubble" : "assistant-bubble"));
+    if (thinking) {
+      bubble.setMaxWidth(680);
+      UiStyles.thinkingBubble(bubble);
+    }
+    if (userMessage) {
+      double preferred = Math.max(userBubbleWidth(m.text()),
+          Math.min(720, 28 + m.attachments().size() * 72.0));
+      bubble.setMinWidth(0);
+      bubble.setPrefWidth(preferred);
+      bubble.setMaxWidth(720);
+      bubble.setPadding(new Insets(10, 14, 10, 14));
+      UiStyles.userBubble(bubble);
+
+      VBox message = new VBox(5, Ui.label("Вы", "card-title"), bubble);
+      message.setAlignment(Pos.TOP_RIGHT);
+      message.setMinWidth(0);
+      message.setPrefWidth(preferred);
+      message.setMaxWidth(720);
+      if (m.hasVisibleContent()) message.getChildren().add(Ui.label(m.time().format(DateTimeFormatter.ofPattern("HH:mm")), "muted"));
+      StackPane avatar = new StackPane(Ui.label("В", "card-title"));
+      avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
+      avatar.getStyleClass().add("chat-user-avatar");
+      HBox row = new HBox(10, message, avatar);
+      row.setAlignment(Pos.TOP_RIGHT);
+      row.setFillHeight(false);
+      return row;
+    } else if (nina) {
+      bubble.setPadding(new Insets(12));
+      StackPane avatar = new StackPane(Icons.of("spark"));
+      avatar.setMinSize(36,36); avatar.setPrefSize(36,36); avatar.setMaxSize(36,36);
+      avatar.setStyle("-fx-background-color:#293044;-fx-background-radius:10;");
+      VBox message = new VBox(5, Ui.label(author,"card-title"), bubble);
+      if (m.hasVisibleContent()) message.getChildren().add(messageFooter(m));
+      message.setMinWidth(0);
+      HBox.setHgrow(message, Priority.ALWAYS);
+      HBox row = new HBox(10,avatar,message);
+      row.setAlignment(Pos.TOP_LEFT);
+      return row;
+    } else {
+      return bubble;
+    }
   }
 
 
@@ -221,11 +211,8 @@ public final class ChatPage extends BorderPane {
 
   /** Scrolls the conversation to the newest message immediately after send. */
   public void scrollToBottom() {
-    javafx.application.Platform.runLater(() -> {
-      scroll.applyCss();
-      scroll.layout();
-      scroll.setVvalue(1.0);
-    });
+    if(javafx.application.Platform.isFxApplicationThread()) scrollAnchor.followBottom();
+    else javafx.application.Platform.runLater(scrollAnchor::followBottom);
   }
 
   /**
@@ -286,7 +273,7 @@ public final class ChatPage extends BorderPane {
               if (present) planArea.setText(plan);
               planPanel.setVisible(present);
               planPanel.setManaged(present);
-              if (present) javafx.application.Platform.runLater(() -> scroll.setVvalue(1));
+              if (present) scrollToBottom();
             }));
   }
 
@@ -311,6 +298,7 @@ public final class ChatPage extends BorderPane {
       try {
         Node card = permissionCard(request, decision);
         pendingPermissionCard = card;
+        scrollAnchor.beforeChange();
         conversation.getChildren().add(card);
         scrollToBottom();
       } catch (Throwable e) {
@@ -427,20 +415,23 @@ public final class ChatPage extends BorderPane {
   }
 
   /** Text and actual file changes share the same message bubble in chronological order. */
-  private static Node renderReplyTimeline(ChatMessage message, boolean thinking, boolean showActivities) {
-    if (message.inlineDiffs().stream().noneMatch(d -> !d.activity() || showActivities))
-      return renderMessage(message.text(), thinking);
+  private static Node renderReplyTimeline(ChatMessage message, boolean thinking, AppState state) {
+    boolean showActivities=state.showChatToolCalls.get(), yellow=state.showChatRecoverableErrors.get(), red=state.showChatFatalErrors.get();
+    if (message.inlineDiffs().stream().noneMatch(d -> d.issue()!=null ? (d.issue().retryable()?yellow:red) : !d.activity() || showActivities))
+      return renderMessage(message.text(), thinking, state.lightTheme.get());
     VBox timeline = new VBox(10);
     timeline.setMinWidth(0);
     timeline.setFillWidth(true);
-    for (ChatDiffLayout.Part part : ChatDiffLayout.timeline(message, showActivities)) {
-      if (part.activity()) {
+    for (ChatDiffLayout.Part part : ChatDiffLayout.timeline(message, showActivities,yellow,red)) {
+      if (part.issue()!=null) {
+        timeline.getChildren().add(issueCard(part.issue(),state.lightTheme.get()));
+      } else if (part.activity()) {
         Label activity = Ui.label("Tool called: " + part.text(), "muted");
         activity.setWrapText(true);
         activity.setStyle("-fx-border-color: -fx-text-base-color; -fx-border-radius: 7; -fx-background-radius: 7; -fx-padding: 4 10; -fx-font-size: 11px;");
         timeline.getChildren().add(activity);
       } else if (!part.diff()) {
-        timeline.getChildren().add(renderMessage(part.text(), thinking));
+        timeline.getChildren().add(renderMessage(part.text(), thinking, state.lightTheme.get()));
       } else {
         VBox inlineDiff = new VBox(6, Ui.label("File Diff", "card-title"), diffBlock(part.text()));
         inlineDiff.setMinWidth(0);
@@ -449,6 +440,17 @@ public final class ChatPage extends BorderPane {
       }
     }
     return timeline;
+  }
+
+  private static Node issueCard(AgentIssue issue, boolean light) {
+    String color = issue.retryable() ? (light?"#805600":"#f5cf69") : (light?"#a51d30":"#ff9ca8");
+    Label title = new Label(issue.title()), detail = new Label(issue.detail());
+    title.setWrapText(true); detail.setWrapText(true);
+    title.setStyle("-fx-font-weight:bold;-fx-font-size:12px;-fx-text-fill:"+color+";");
+    detail.setStyle("-fx-font-size:11px;-fx-text-fill:"+color+";");
+    VBox box=new VBox(2,title,detail); box.setMinWidth(0);
+    box.setStyle("-fx-padding:6 9;-fx-background-radius:6;-fx-border-radius:6;-fx-border-color:"+color+";-fx-background-color:"+(issue.retryable()?"rgba(210,160,20,0.10)":"rgba(220,50,70,0.10)")+";");
+    return box;
   }
 
   private static Node diffBlock(String diff) {
@@ -486,10 +488,31 @@ public final class ChatPage extends BorderPane {
     return "code";
   }
 
+  /** User input is literal: pasted code, indentation and soft line breaks are not Markdown. */
+  private static Node renderUserText(String value) {
+    Text token = new Text(value);
+    UiStyles.chatInline(token, false, false);
+    TextFlow flow = new TextFlow(token);
+    flow.setMinWidth(0);
+    flow.setMaxWidth(Double.MAX_VALUE);
+    flow.setLineSpacing(2);
+    SelectableTextFlow.install(flow);
+    return flow;
+  }
+
   /** Parse complete Markdown blocks, including the currently streamed tail. */
-  private static Node renderMessage(String value, boolean thinking) {
-    return ChatMarkdownRenderer.render(value, thinking, ChatPage::codeBlock,
-        text -> selectableText(text, thinking));
+  private static Node renderMessage(String value, boolean thinking, boolean light) {
+    return ChatMarkdownRenderer.render(value, thinking, light, ChatPage::codeBlock, text -> {
+      if (text == null || text.isEmpty()) return selectableText("", thinking);
+      Text token = new Text(text);
+      UiStyles.chatInline(token, thinking, false);
+      TextFlow flow = new TextFlow(token);
+      flow.setMinWidth(0);
+      flow.setMaxWidth(Double.MAX_VALUE);
+      flow.setLineSpacing(2);
+      SelectableTextFlow.install(flow);
+      return flow;
+    });
   }
 
   private static TextArea selectableText(String text, boolean thinking) {
