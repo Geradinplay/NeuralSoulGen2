@@ -61,16 +61,20 @@ final class MemoryController {
       Thread.currentThread().interrupt();
     }
   }
-  void saveExchange(Profile memoryProfile, String memoryRequest, String answer) {
+  void saveExchange(Profile memoryProfile, String memoryRequest, String answer, java.util.function.Consumer<List<AgentIssue>> onIssues) {
                           memoryWriter.submit(() -> {
-                            try {
-                              MemoryService target = memory instanceof ProfileMemoryService profiles
+                            MemoryService target = memory instanceof ProfileMemoryService profiles
                                   ? profiles.service(memoryProfile)
                                   : memory;
+                            try {
                               target.saveExchange(memoryRequest, answer);
                             } catch (Exception e) {
                               System.out.println("[Memory] Background exchange save failed: " + e);
                               e.printStackTrace(System.out);
+                              onIssues.accept(List.of(AgentIssue.from("Memory Save","Memory",e)));
+                            } finally {
+                              List<AgentIssue> issues=target.drainOperationIssues();
+                              if(!issues.isEmpty()) onIssues.accept(issues);
                             }
                           });
   }

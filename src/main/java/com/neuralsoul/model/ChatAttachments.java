@@ -18,7 +18,7 @@ public final class ChatAttachments {
     return request(text, paths, false);
   }
   public static String request(String text, List<Path> paths, boolean vision) {
-    String message = text == null ? "" : text.strip();
+    String message = text == null ? "" : text;
     if (paths.isEmpty()) return message;
     StringBuilder result = new StringBuilder(message);
     if (!message.isEmpty()) result.append("\n\n");

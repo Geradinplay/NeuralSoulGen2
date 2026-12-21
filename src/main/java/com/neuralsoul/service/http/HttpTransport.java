@@ -83,9 +83,13 @@ public final class HttpTransport {
       throw new IOException("Нет связи с " + c.baseUrl() + ": " + e.getClass().getSimpleName(), e);
     }
     if (response.statusCode() < 200 || response.statusCode() >= 300) {
-      try { response.body().close(); } catch (IOException ignored) {}
+      String detail = "";
+      try (var error = response.body()) {
+        detail = new String(error.readNBytes(8192), StandardCharsets.UTF_8);
+      } catch (IOException ignored) {}
       throw new IOException("HTTP " + response.statusCode() + " · " + c.baseUrl() + path
-          + (directOpenAi() ? cloudError(response.statusCode()) : ""));
+          + (directOpenAi() ? cloudError(response.statusCode()) : "")
+          + (detail.isBlank() ? "" : " · " + detail));
     }
 
     java.io.InputStream stream = response.body();

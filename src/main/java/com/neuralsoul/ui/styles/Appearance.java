@@ -160,6 +160,21 @@ public final class Appearance {
       .ns-wallpaper .page-title, .ns-wallpaper .status, .ns-wallpaper .muted {
         -fx-effect:dropshadow(gaussian,rgba(0,0,0,0.45),4,0.3,0,1);
       }
+      .chat-message-input {
+        -fx-background-color:-ns-tab-idle; -fx-background-insets:0;
+        -fx-background-radius:9; -fx-border-radius:9;
+        -fx-border-color:-ns-tab-border-idle; -fx-padding:0;
+        -fx-text-fill:-ns-chat-text; -fx-prompt-text-fill:-ns-tab-text-idle;
+        -fx-font-size:13px;
+      }
+      .chat-message-input:focused { -fx-border-color:-ns-tab-border-active; }
+      .chat-message-input .scroll-pane, .chat-message-input .scroll-pane .viewport,
+      .chat-message-input .content, .ns-light .chat-message-input .content,
+      .ns-light .chat-message-input .scroll-pane, .ns-light .chat-message-input .scroll-pane .viewport {
+        -fx-background-color:transparent; -fx-background-insets:0;
+      }
+      .chat-message-input .content { -fx-padding:7 10 7 10; }
+      .ns-light .chat-message-input { -fx-background-color:#ffffff; }
       .chat-display-menu {
         -fx-background-color:-ns-button-bg; -fx-background-insets:0;
         -fx-background-radius:9; -fx-border-radius:9;

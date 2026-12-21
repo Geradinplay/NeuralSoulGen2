@@ -126,6 +126,8 @@ public final class AppController implements AutoCloseable {
     navigationController = new NavigationController(state, store, memory, sidebar, content, chat, avatarRuntime, voiceInput, pipeline, runtime, webSearchRuntime, webSearchAgent, qdrantRuntime, memoryEmbeddingRuntime, webReasoningRuntime, generalAgentRuntime, files, this::clearWebSearchHistory, this::speakTest);
     systemLifecycle = new SystemLifecycleController(stage, state, store, services, pipeline, runtimeLifecycle, runtime, memory, memoryEmbeddingRuntime, webSearchRuntime, webReasoningRuntime, generalAgentRuntime, summarizationRuntime, whisperRuntime, webSearchAgent, voiceInput, sidebar, qdrantRuntime, this::flushMemory, this::refreshStatuses, this::updateHeaderSystemButton, this::navigate);
     state.memorySettings.summarizeOnContextFull.addListener((o,a,b) -> store.save(state));
+    state.showChatRecoverableErrors.addListener((o,a,b) -> store.save(state));
+    state.showChatFatalErrors.addListener((o,a,b) -> store.save(state));
     state.showChatToolCalls.addListener((o,a,b) -> store.save(state));
     state.showChatAnimations.addListener((o,a,b) -> store.save(state));
     state.showChatExpressions.addListener((o,a,b) -> store.save(state));

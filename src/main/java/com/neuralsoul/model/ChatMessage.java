@@ -10,7 +10,8 @@ import java.util.Objects;
 public record ChatMessage(String author, String text, List<AvatarTags.Command> avatarCommands,
     LocalTime time, List<InlineDiff> inlineDiffs, List<java.nio.file.Path> attachments) {
   /** UTF-16 character offset in text, as used by String.substring. Equal offsets retain insertion order. */
-  public record InlineDiff(int offset, String diff, boolean activity) {
+  public record InlineDiff(int offset, String diff, boolean activity, AgentIssue issue) {
+    public InlineDiff(int offset, String diff, boolean activity) { this(offset,diff,activity,null); }
     public InlineDiff(int offset, String diff) { this(offset, diff, false); }
     public InlineDiff {
       if (offset < 0) throw new IllegalArgumentException("Negative diff offset");
@@ -70,6 +71,12 @@ public record ChatMessage(String author, String text, List<AvatarTags.Command> a
     List<InlineDiff> next = new ArrayList<>(inlineDiffs);
     next.add(new InlineDiff(text.length(), label, true));
     return new ChatMessage(author, text, avatarCommands, time, next, attachments);
+  }
+
+  public ChatMessage appendIssue(AgentIssue issue) {
+    List<InlineDiff> next = new ArrayList<>(inlineDiffs);
+    next.add(new InlineDiff(text.length(), "", false, issue));
+    return new ChatMessage(author,text,avatarCommands,time,next,attachments);
   }
 
   public ChatMessage appendDiff(String diff) {

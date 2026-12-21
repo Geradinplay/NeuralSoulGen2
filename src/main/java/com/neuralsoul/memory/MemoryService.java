@@ -55,4 +55,6 @@ public interface MemoryService {
    * Reading consumes the value: the next context build injects it as a warning turn.
    */
   default String consumeLastSemanticFailure() { return null; }
+  default List<com.neuralsoul.model.AgentIssue> drainOperationIssues() { return List.of(); }
+  default List<com.neuralsoul.model.AgentIssue> drainSaveIssues() { return List.of(); }
 }

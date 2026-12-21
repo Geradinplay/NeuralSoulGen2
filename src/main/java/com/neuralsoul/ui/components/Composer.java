@@ -9,7 +9,7 @@ import javafx.scene.input.*;
 import javafx.scene.layout.*;
 
 public final class Composer extends VBox {
-  public final TextField input = new TextField();
+  public final GrowingMessageInput input = new GrowingMessageInput();
 
   public Composer(AppState state, Consumer<String> send, Runnable attach, Runnable newChat) {
     this(state, send, attach, newChat, () -> {}, () -> {});
@@ -84,22 +84,32 @@ public final class Composer extends VBox {
     getChildren().add(modeRow);
     input.setId("message-input");
     input.getStyleClass().add("chat-message-input");
-    input.setOnAction(e -> { if (!submit.isDisabled() && !state.busy.get()) submit(state, send); });
+    input.setTooltip(new Tooltip("Enter — отправить, Shift+Enter — новая строка"));
+    input.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
+      if (e.getCode() != KeyCode.ENTER) return;
+      e.consume();
+      if (input.isDisabled()) return;
+      if (e.isShiftDown()) {
+        input.replaceSelection("\n");
+      } else if (!submit.isDisabled() && !state.busy.get()) {
+        submit(state, send);
+      }
+    });
     input.disableProperty().bind(state.busy.or(state.recording).or(state.systemRunning.not()));
     input.promptTextProperty().bind(
         javafx.beans.binding.Bindings.when(state.systemRunning)
             .then("Напишите сообщение…")
             .otherwise("Сначала запустите систему"));
     HBox inputRow = new HBox(8, input, submit);
-    inputRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+    inputRow.setAlignment(javafx.geometry.Pos.BOTTOM_LEFT);
     HBox.setHgrow(input, Priority.ALWAYS);
     input.setMinWidth(0);
     getChildren().add(inputRow);
   }
 
   private void submit(AppState state, Consumer<String> send) {
-    String message = input.getText().trim();
-    if (!message.isEmpty() || !state.chatAttachments.isEmpty()) {
+    String message = input.getText();
+    if (!message.isBlank() || !state.chatAttachments.isEmpty()) {
       input.clear();
       send.accept(message);
     }

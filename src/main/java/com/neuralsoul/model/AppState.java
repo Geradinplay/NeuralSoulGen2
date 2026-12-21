@@ -9,6 +9,7 @@ import javafx.beans.property.*;
 import javafx.collections.*;
 
 public final class AppState {
+  public final ObjectProperty<ContextUsage> contextUsage = new SimpleObjectProperty<>(ContextUsage.unavailable());
   public final BooleanProperty screenCaptureEnabled = new SimpleBooleanProperty(false);
   public final StringProperty avatarUri = new SimpleStringProperty("ws://localhost:8001");
   public final IntegerProperty avatarFps = new SimpleIntegerProperty(60);
@@ -17,6 +18,8 @@ public final class AppState {
       new SimpleObjectProperty<>(com.neuralsoul.service.audio.LipSyncService.Config.defaults());
   public final Map<String,String> avatarAnimations = new LinkedHashMap<>();
   public final ObservableMap<String,String> avatarEmotions = FXCollections.observableMap(new LinkedHashMap<>());
+  public final BooleanProperty showChatRecoverableErrors = new SimpleBooleanProperty(true);
+  public final BooleanProperty showChatFatalErrors = new SimpleBooleanProperty(true);
   public final BooleanProperty showChatToolCalls = new SimpleBooleanProperty(false);
   public final BooleanProperty showChatAnimations = new SimpleBooleanProperty(true);
   public final BooleanProperty showChatExpressions = new SimpleBooleanProperty(true);
@@ -70,6 +73,8 @@ public final class AppState {
   public final StringProperty memoryAgentPrompt =
       new SimpleStringProperty(com.neuralsoul.pipeline.GenerationPipeline.DEFAULT_MEMORY_AGENT_PROMPT);
   public final ObservableMap<String, String> agentPromptModules = FXCollections.observableHashMap();
+
+  public final BooleanProperty forceAnswerRecovery = new SimpleBooleanProperty(false);
 
   // Live projection of the active profile's resource settings.
   public final BooleanProperty automatic = new SimpleBooleanProperty(true),

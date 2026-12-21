@@ -14,6 +14,8 @@ public interface LlmService extends ManagedService {
     return answer;
   }
 
+  default LlmTokenUsage lastTokenUsage() { return null; }
+
   /** Cancel only the currently active inference request without disconnecting the LLM service. */
   default void cancelGeneration() {}
 

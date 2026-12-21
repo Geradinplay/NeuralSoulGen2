@@ -146,6 +146,9 @@ public final class SettingsStore {
         } catch (IllegalArgumentException error) { System.out.println("[Agents] Invalid saved model key: " + key); }
       }
     });
+    s.forceAnswerRecovery.set(getBoolean("modelManagement.forceAnswerRecovery", false));
+    s.showChatRecoverableErrors.set(getBoolean("chat.showRecoverableErrors", true));
+    s.showChatFatalErrors.set(getBoolean("chat.showFatalErrors", true));
     s.showChatToolCalls.set(getBoolean("chat.showToolCalls", false));
     s.showChatAnimations.set(getBoolean("chat.showAnimations", true));
     s.showChatExpressions.set(getBoolean("chat.showExpressions", true));
@@ -474,6 +477,9 @@ public final class SettingsStore {
       put("agents.system." + role.name(), s.agentPrompt(role).get());
     put("files.promptVersion", FILE_TOOLS_PROMPT_VERSION);
     s.snapshotActiveProfile(s.activeProfile.get());
+    put("modelManagement.forceAnswerRecovery", s.forceAnswerRecovery.get());
+    put("chat.showRecoverableErrors", s.showChatRecoverableErrors.get());
+    put("chat.showFatalErrors", s.showChatFatalErrors.get());
     put("chat.showToolCalls", s.showChatToolCalls.get());
     put("chat.showAnimations", s.showChatAnimations.get());
     put("chat.showExpressions", s.showChatExpressions.get());

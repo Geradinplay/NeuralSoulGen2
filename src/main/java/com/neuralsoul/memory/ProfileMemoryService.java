@@ -38,5 +38,8 @@ public final class ProfileMemoryService implements MemoryService {
   public void flushConversation(List<String> m){System.out.println("[Memory/Profile] flush profile="+active().label()+" messages="+(m==null?0:m.size()));current().flushConversation(m);}
   public List<MemoryRecord> search(String q,int l,double s){System.out.println("[Memory/Profile] search profile="+active().label()+" limit="+l+" minScore="+s);return current().search(q,l,s);}
   public List<MemoryRecord> searchDeep(String q,int l,double s){System.out.println("[Memory/Profile] deep-search profile="+active().label()+" limit="+l+" minScore="+s);return current().searchDeep(q,l,s);}
+  public List<com.neuralsoul.model.AgentIssue> drainOperationIssues(){return current().drainOperationIssues();}
+  public List<com.neuralsoul.model.AgentIssue> drainSaveIssues(){return current().drainSaveIssues();}
+  public String consumeLastSemanticFailure(){return current().consumeLastSemanticFailure();}
   public void synchronize() throws Exception {for(MemoryService m:services.values())m.synchronize();}
 }
