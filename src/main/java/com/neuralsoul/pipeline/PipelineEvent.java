@@ -1,8 +1,12 @@
 package com.neuralsoul.pipeline;
 
 public record PipelineEvent(long generation, Type type, String text,
-    java.util.List<com.neuralsoul.avatar.AvatarTags.Command> avatarCommands, com.neuralsoul.model.AgentIssue issue) {
+    java.util.List<com.neuralsoul.avatar.AvatarTags.Command> avatarCommands, com.neuralsoul.model.AgentIssue issue, com.neuralsoul.model.ToolAction action) {
   public PipelineEvent { avatarCommands = java.util.List.copyOf(avatarCommands); }
+  public PipelineEvent(long generation, Type type, String text,
+      java.util.List<com.neuralsoul.avatar.AvatarTags.Command> commands, com.neuralsoul.model.AgentIssue issue) {
+    this(generation,type,text,commands,issue,null);
+  }
   public PipelineEvent(long generation, Type type, String text, java.util.List<com.neuralsoul.avatar.AvatarTags.Command> commands) {
     this(generation,type,text,commands,null);
   }
@@ -26,6 +30,7 @@ public record PipelineEvent(long generation, Type type, String text,
     THINK_END,
     FILE_DIFF,
     TOOL_CALL,
+    TOOL_ACTION,
     /** Development mode: a plan proposal that waits for user approval in the chat UI. */
     PLAN
   }

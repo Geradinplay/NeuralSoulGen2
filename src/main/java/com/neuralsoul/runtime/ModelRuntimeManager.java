@@ -151,22 +151,7 @@ public final class ModelRuntimeManager implements AutoCloseable {
     command.add(Integer.toString(PORT));
     command.add("-t");
     command.add(Integer.toString(cfg.threads()));
-    // GenerationPipeline is serial. A single llama-server slot keeps one continuous KV cache
-    // instead of rotating the conversation through four default slots.
-    command.add("--ctx-size");
-    command.add(Integer.toString(cfg.ctxSize()));
-    command.add("--parallel");
-    command.add(Integer.toString(cfg.parallel()));
-    command.add("--batch-size");
-    command.add(Integer.toString(cfg.batchSize()));
-    command.add("--ubatch-size");
-    command.add(Integer.toString(cfg.ubatchSize()));
-    command.add("--cache-type-k");
-    command.add(cfg.cacheTypeK());
-    command.add("--cache-type-v");
-    command.add(cfg.cacheTypeV());
-
-    com.neuralsoul.model.FlashAttention.appendArgs(command, cfg.flashAttention());
+    cfg.llamaParameters().appendArgs(command);
     CudaModelPlacement combined = CudaModelPlacement.resolve(cfg.device());
     if (combined != null) {
       combined.appendArgs(command);

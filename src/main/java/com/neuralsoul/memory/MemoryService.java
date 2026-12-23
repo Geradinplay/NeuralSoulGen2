@@ -47,7 +47,11 @@ public interface MemoryService {
     // Explicit near-zero confidence failure answers are also refusal-shaped.
     return s.contains("уверенность ~0%") || s.contains("confidence ~0%");
   }
+  /** Fast automatic context lookup; must not invoke an embedding model. */
   default List<MemoryRecord> search(String query, int limit, double minScore) { return List.of(); }
+  /** True when an explicit deep recall will use the semantic embedding backend. */
+  default boolean semanticSearchEnabled() { return false; }
+  /** Explicit tool recall; may invoke a semantic embedding model. */
   default List<MemoryRecord> searchDeep(String query, int limit, double minScore) { return search(query, limit, minScore); }
   default void synchronize() throws Exception {}
   /**

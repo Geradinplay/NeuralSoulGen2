@@ -310,7 +310,7 @@ public final class WorkspacePage extends VBox {
     approval.getItems().setAll(FileToolApprovalMode.values());
     approval.valueProperty().bindBidirectional(state.fileToolApprovalMode);
     approval.setMaxWidth(Double.MAX_VALUE);
-    approval.setOnAction(e -> { if (persist != null) persist.run(); });
+    // Approval mode is persisted centrally, including changes made from the chat.
 
     Label profileLabel = Ui.label("", "muted");
     profileLabel.textProperty().bind(javafx.beans.binding.Bindings.createStringBinding(
@@ -324,7 +324,7 @@ public final class WorkspacePage extends VBox {
             notice("Встроенные инструменты glob/grep/read/edit/patch работают напрямую с файловой системой. Отдельная File Search-модель не требуется."),
             Ui.label("Подтверждение доступа", "body"),
             approval,
-            Ui.label("В ручном режиме чтение содержимого и любые изменения показываются до выполнения. Поиск путей и просмотр списка каталогов остаются безопасными операциями.", "tiny")));
+            Ui.label("Автоподтверждение действует для чтения, изменения, удаления и переноса файлов, а также выполнения команд с правами NeuralSoul.", "tiny")));
 
     getChildren().add(Ui.label("Сохранённые пути", "section-title"));
     getChildren().add(notice(

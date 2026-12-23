@@ -10,7 +10,8 @@ import java.util.Objects;
 public record ChatMessage(String author, String text, List<AvatarTags.Command> avatarCommands,
     LocalTime time, List<InlineDiff> inlineDiffs, List<java.nio.file.Path> attachments) {
   /** UTF-16 character offset in text, as used by String.substring. Equal offsets retain insertion order. */
-  public record InlineDiff(int offset, String diff, boolean activity, AgentIssue issue) {
+  public record InlineDiff(int offset, String diff, boolean activity, AgentIssue issue, ToolAction action) {
+    public InlineDiff(int offset, String diff, boolean activity, AgentIssue issue) { this(offset,diff,activity,issue,null); }
     public InlineDiff(int offset, String diff, boolean activity) { this(offset,diff,activity,null); }
     public InlineDiff(int offset, String diff) { this(offset, diff, false); }
     public InlineDiff {
@@ -70,6 +71,29 @@ public record ChatMessage(String author, String text, List<AvatarTags.Command> a
     if (label == null || label.isBlank()) return this;
     List<InlineDiff> next = new ArrayList<>(inlineDiffs);
     next.add(new InlineDiff(text.length(), label, true));
+    return new ChatMessage(author, text, avatarCommands, time, next, attachments);
+  }
+
+  /** Replace an existing execution snapshot in situ, preserving its original text offset. */
+  public ChatMessage upsertAction(ToolAction action) {
+    List<InlineDiff> next = new ArrayList<>(inlineDiffs);
+    for (int i = 0; i < next.size(); i++) {
+      InlineDiff item = next.get(i);
+      if (item.action() != null && item.action().id().equals(action.id())) {
+        if (item.action().status() != ToolAction.Status.RUNNING) return this;
+        next.set(i, new InlineDiff(item.offset(), "", false, null, action));
+        return new ChatMessage(author, text, avatarCommands, time, next, attachments);
+      }
+    }
+    next.add(new InlineDiff(text.length(), "", false, null, action));
+    return new ChatMessage(author, text, avatarCommands, time, next, attachments);
+  }
+
+  public ChatMessage interruptActions() {
+    if (inlineDiffs.stream().noneMatch(item -> item.action() != null && item.action().status() == ToolAction.Status.RUNNING))
+      return this;
+    List<InlineDiff> next = inlineDiffs.stream().map(item -> item.action() == null ? item :
+        new InlineDiff(item.offset(), item.diff(), item.activity(), item.issue(), item.action().interrupt())).toList();
     return new ChatMessage(author, text, avatarCommands, time, next, attachments);
   }
 

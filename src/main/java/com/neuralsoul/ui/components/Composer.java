@@ -1,6 +1,7 @@
 package com.neuralsoul.ui.components;
 
 import com.neuralsoul.model.AppState;
+import com.neuralsoul.model.FileToolApprovalMode;
 import com.neuralsoul.ui.styles.UiStyles;
 import java.util.function.Consumer;
 import javafx.geometry.Insets;
@@ -34,7 +35,7 @@ public final class Composer extends VBox {
     fresh.setTooltip(new Tooltip("Сохранить текущий контекст в память и начать новый чат"));
     fresh.disableProperty().bind(state.busy.or(state.recording));
     Button clip = Ui.button("", "attach", attach);
-    clip.setTooltip(new Tooltip("Прикрепить файлы"));
+    clip.setTooltip(new Tooltip("Прикрепить файлы · Ctrl+V для вставки из буфера"));
     clip.disableProperty().bind(state.busy.or(state.recording));
     ToggleButton voice = Ui.toggle(state.voice);
     voice.setTooltip(new Tooltip("Озвучивать ответы через TTS"));
@@ -81,10 +82,31 @@ public final class Composer extends VBox {
       modeRow.getChildren().add(b);
     }
     modeRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
-    getChildren().add(modeRow);
+    modeRow.setMinWidth(0);
+    var autoSelected = new javafx.beans.property.SimpleBooleanProperty(
+        state.fileToolApprovalMode.get() == FileToolApprovalMode.AUTO_CONFIRM);
+    ToggleButton autoApprove = Ui.toggle(autoSelected);
+    autoApprove.setId("chat-auto-approve");
+    autoApprove.setAccessibleText("Автоапрув файловых операций и команд");
+    autoApprove.setTooltip(new Tooltip("Автоапрув: чтение, изменение, удаление файлов и выполнение команд без ручного подтверждения. Команды выполняются с правами NeuralSoul."));
+    autoSelected.addListener((o, old, enabled) -> state.fileToolApprovalMode.set(
+        enabled ? FileToolApprovalMode.AUTO_CONFIRM : FileToolApprovalMode.MANUAL));
+    state.fileToolApprovalMode.addListener((o, old, value) ->
+        autoSelected.set(value == FileToolApprovalMode.AUTO_CONFIRM));
+    Label autoLabel = Ui.label("Автоапрув", "muted");
+    autoLabel.setGraphic(Icons.of("shield-check"));
+    autoLabel.setOnMouseClicked(e -> autoApprove.fire());
+    HBox approval = new HBox(7, autoLabel, autoApprove);
+    approval.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
+    approval.setMinWidth(Region.USE_PREF_SIZE);
+    HBox modesAndApproval = new HBox(10, modeRow, approval);
+    modesAndApproval.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+    HBox.setHgrow(modeRow, Priority.ALWAYS);
+    getChildren().add(modesAndApproval);
     input.setId("message-input");
     input.getStyleClass().add("chat-message-input");
-    input.setTooltip(new Tooltip("Enter — отправить, Shift+Enter — новая строка"));
+    input.setTooltip(new Tooltip("Enter — отправить, Shift+Enter — новая строка, Ctrl+V — вставить текст, файл или изображение"));
+    input.setAttachmentPaste(() -> ChatClipboardAttachments.paste(state));
     input.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
       if (e.getCode() != KeyCode.ENTER) return;
       e.consume();

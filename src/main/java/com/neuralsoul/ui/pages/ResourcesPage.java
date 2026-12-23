@@ -657,7 +657,7 @@ public final class ResourcesPage extends VBox {
     llamaParams.add(Ui.label("--cache-type-v", "tiny"), 2, 3); llamaParams.add(cacheV, 3, 3);
     llamaParams.add(Ui.label("Flash Attention", "tiny"), 2, 4);
     llamaParams.add(flashAttention, 3, 4);
-    if (model.generalModel()) {
+    if (!model.memoryOnly) {
       Label maxTokensLabel = Ui.label("Max output tokens", "tiny");
       maxTokensLabel.setTooltip(new Tooltip("Параметр max_tokens OpenAI-compatible API для этой модели."));
       llamaParams.add(maxTokensLabel, 0, 4);
@@ -881,6 +881,21 @@ public final class ResourcesPage extends VBox {
         property.set(newValue);
         onChange.run();
       }
+    });
+    // Editable spinners must persist typed values even when the user clicks Start
+    // without pressing Enter. Invalid text is reverted to the last valid value.
+    Runnable commit = () -> {
+      try {
+        int parsed = Integer.parseInt(spinner.getEditor().getText().trim());
+        spinner.getValueFactory().setValue(Math.max(min, Math.min(max, parsed)));
+      } catch (NumberFormatException ignored) {
+        // Keep the last saved numeric value.
+      }
+      spinner.getEditor().setText(Integer.toString(spinner.getValue()));
+    };
+    spinner.getEditor().setOnAction(e -> commit.run());
+    spinner.getEditor().focusedProperty().addListener((obs, old, focused) -> {
+      if (!focused) commit.run();
     });
     return spinner;
   }

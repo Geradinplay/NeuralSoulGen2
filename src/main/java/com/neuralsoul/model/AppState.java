@@ -21,6 +21,7 @@ public final class AppState {
   public final BooleanProperty showChatRecoverableErrors = new SimpleBooleanProperty(true);
   public final BooleanProperty showChatFatalErrors = new SimpleBooleanProperty(true);
   public final BooleanProperty showChatToolCalls = new SimpleBooleanProperty(false);
+  public final BooleanProperty showChatActions = new SimpleBooleanProperty(true);
   public final BooleanProperty showChatAnimations = new SimpleBooleanProperty(true);
   public final BooleanProperty showChatExpressions = new SimpleBooleanProperty(true);
   public final StringProperty avatarLibraryError = new SimpleStringProperty("");

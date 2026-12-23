@@ -1,7 +1,9 @@
 package com.neuralsoul.ui.pages;
 
 import com.neuralsoul.files.FilePermissionRequest;
+import com.neuralsoul.files.FilePermissionDecision;
 import com.neuralsoul.model.*;
+import com.neuralsoul.mockup.MockupRenderer;
 import com.neuralsoul.pipeline.GenerationPipeline;
 import com.neuralsoul.ui.components.*;
 import com.neuralsoul.ui.styles.UiStyles;
@@ -16,6 +18,8 @@ import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.input.KeyCode;
 import javafx.scene.layout.*;
 import javafx.scene.text.Text;
 import javafx.scene.text.TextFlow;
@@ -25,8 +29,9 @@ import javafx.collections.MapChangeListener;
 
 public final class ChatPage extends BorderPane {
   private final VBox conversation = new VBox(10);
-  private final ScrollPane scroll;
-  private final ChatScrollAnchor scrollAnchor;
+  private final ChatViewport scroll;
+  private final javafx.animation.PauseTransition feedBatch = new javafx.animation.PauseTransition(javafx.util.Duration.millis(55));
+  private boolean feedQueued;
   private final ChatFeedRows feedRows;
   private final ChatDropOverlay dropOverlay;
   private final VBox planPanel = new VBox(8);
@@ -34,6 +39,7 @@ public final class ChatPage extends BorderPane {
   private final TextField planFeedback = new TextField();
   /** File-tool approval card currently waiting in the chat. FX-thread only. */
   private Node pendingPermissionCard;
+  private final Map<UUID, ToolActionCard> actionCards = new HashMap<>();
 
   public ChatPage(AppState state) {
     setMinSize(0, 0);
@@ -47,11 +53,13 @@ public final class ChatPage extends BorderPane {
     expressions.selectedProperty().bindBidirectional(state.showChatExpressions);
     CheckMenuItem toolCalls = new CheckMenuItem("Отображать вызовы инструментов");
     toolCalls.selectedProperty().bindBidirectional(state.showChatToolCalls);
+    CheckMenuItem actions = new CheckMenuItem("Выполняемые действия (файлы и команды)");
+    actions.selectedProperty().bindBidirectional(state.showChatActions);
     CheckMenuItem recoverable = new CheckMenuItem("Восстановимые ошибки");
     CheckMenuItem fatal = new CheckMenuItem("Критические ошибки");
     recoverable.selectedProperty().bindBidirectional(state.showChatRecoverableErrors);
     fatal.selectedProperty().bindBidirectional(state.showChatFatalErrors);
-    display.getItems().addAll(animations, expressions, toolCalls, new SeparatorMenuItem(), recoverable, fatal);
+    display.getItems().addAll(animations, expressions, toolCalls, actions, new SeparatorMenuItem(), recoverable, fatal);
     display.getStyleClass().add("chat-display-menu");
     display.setMinHeight(34);
     display.setPopupSide(Side.BOTTOM);
@@ -62,11 +70,8 @@ public final class ChatPage extends BorderPane {
     header.setSpacing(10);
     setTop(header);
     conversation.setPadding(new Insets(12, 24, 8, 24));
-    scroll = Ui.scroll(conversation);
-    scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-    scrollAnchor = new ChatScrollAnchor(scroll, conversation);
+    scroll = new ChatViewport(conversation);
     StackPane chatCenter = new StackPane(scroll);
-    scrollAnchor.observeInput(chatCenter);
     chatCenter.setMinSize(0, 0);
     ChatAttachmentRail rail = new ChatAttachmentRail(state, chatCenter);
     StackPane.setAlignment(rail, Pos.TOP_RIGHT);
@@ -75,15 +80,58 @@ public final class ChatPage extends BorderPane {
     setCenter(chatCenter);
     dropOverlay = new ChatDropOverlay(state, this);
     getChildren().add(dropOverlay);
+    // Capture Ctrl+V or Shift+Insert on this page even when the clipboard has no
+    // text format (some JavaFX skins do not invoke native paste in that case).
+    addEventFilter(KeyEvent.KEY_PRESSED,e->{
+      boolean shortcut=e.getCode()==KeyCode.V && e.isShortcutDown() && !e.isShiftDown() && !e.isAltDown();
+      boolean insert=e.getCode()==KeyCode.INSERT && e.isShiftDown() && !e.isControlDown() && !e.isAltDown();
+      if(!shortcut && !insert) return;
+      Node focus=getScene()==null?null:getScene().getFocusOwner();
+      // Do not steal ordinary paste from plan feedback or another editable field.
+      if(focus instanceof GrowingMessageInput input) {
+        input.paste();
+        e.consume();
+        return;
+      }
+      if(focus instanceof TextInputControl) return;
+      for(Node n=focus;n!=null;n=n.getParent())
+        if(Boolean.TRUE.equals(n.getProperties().get("neuralsoul.mockup")))return;
+      if(ChatClipboardAttachments.paste(state)) e.consume();
+    });
     buildPlanPanel(state);
-    feedRows = new ChatFeedRows(conversation, (message,diffs)->messageRow(state,message,diffs),
+    feedRows = new ChatFeedRows(conversation, (message,diffs,mockups)->messageRow(state,message,diffs,mockups),
         ()->Ui.card(state.displayName(),selectableText("Привет! Напиши сообщение внизу, чтобы начать разговор.",false)));
     Runnable render=()->refreshFeed(state,true);
-    state.messages.addListener((ListChangeListener<ChatMessage>) change -> refreshFeed(state,false));
+    feedBatch.setOnFinished(e -> {
+      feedQueued = false;
+      refreshFeed(state, false);
+    });
+    state.messages.addListener((ListChangeListener<ChatMessage>) change -> {
+      // Coalesce only appended assistant text. New messages, tools, results, diffs,
+      // deletions and replacements still appear immediately, in their original order.
+      boolean appendOnly = state.busy.get();
+      while (change.next()) {
+        if (!change.wasReplaced() || change.getRemovedSize() != 1 || change.getAddedSize() != 1) {
+          appendOnly = false; continue;
+        }
+        ChatMessage old = change.getRemoved().get(0);
+        ChatMessage next = change.getAddedSubList().get(0);
+        if (!"Nina".equals(next.author()) || !old.author().equals(next.author())
+            || next.text().length() <= old.text().length() || !next.text().startsWith(old.text())
+            || !old.inlineDiffs().equals(next.inlineDiffs())
+            || !old.avatarCommands().equals(next.avatarCommands())
+            || !old.attachments().equals(next.attachments())) appendOnly = false;
+      }
+      if (appendOnly) {
+        if (!feedQueued) { feedQueued = true; feedBatch.playFromStart(); }
+      } else refreshFeed(state, false);
+    });
+    state.busy.addListener((o, old, busy) -> { if (!busy && feedQueued) refreshFeed(state, false); });
     state.assistantDisplayName.addListener((o,a,b)->render.run());
     state.showChatRecoverableErrors.addListener((o,a,b)->render.run());
     state.showChatFatalErrors.addListener((o,a,b)->render.run());
     state.showChatToolCalls.addListener((o,a,b)->render.run());
+    state.showChatActions.addListener((o,a,b)->render.run());
     state.showChatAnimations.addListener((o,a,b)->render.run());
     state.showChatExpressions.addListener((o,a,b)->render.run());
     state.lightTheme.addListener((o,a,b)->render.run());
@@ -92,14 +140,16 @@ public final class ChatPage extends BorderPane {
   }
 
   private void refreshFeed(AppState state,boolean invalidate) {
-    scrollAnchor.beforeChange();
+    if (feedQueued) { feedBatch.stop(); feedQueued = false; }
+    if (state.messages.isEmpty()) actionCards.clear();
     feedRows.render(state.messages,pendingPermissionCard,invalidate);
+    scroll.contentChanged();
   }
 
-  private Node messageRow(AppState state,ChatMessage m,List<ChatMessage> legacyDiffs) {
+  private Node messageRow(AppState state,ChatMessage m,List<ChatMessage> legacyDiffs, MockupRenderer.Session mockups) {
     boolean thinking = "Think".equals(m.author());
     Node body = "Вы".equals(m.author()) ? renderUserText(m.text())
-        : "File Diff".equals(m.author()) ? diffBlock(m.text()) : renderReplyTimeline(m, thinking, state);
+        : "File Diff".equals(m.author()) ? diffBlock(m.text()) : renderReplyTimeline(m, thinking, state, mockups);
     String author = m.author() == null || m.author().isBlank() ? "Generating" : m.author();
     if ("Nina".equals(author)) author = state.displayName();
     boolean userMessage = "Вы".equals(m.author());
@@ -211,8 +261,8 @@ public final class ChatPage extends BorderPane {
 
   /** Scrolls the conversation to the newest message immediately after send. */
   public void scrollToBottom() {
-    if(javafx.application.Platform.isFxApplicationThread()) scrollAnchor.followBottom();
-    else javafx.application.Platform.runLater(scrollAnchor::followBottom);
+    if(javafx.application.Platform.isFxApplicationThread()) scroll.followBottom();
+    else javafx.application.Platform.runLater(scroll::followBottom);
   }
 
   /**
@@ -292,18 +342,25 @@ public final class ChatPage extends BorderPane {
    * File-tool approval as an inline chat block (not a modal dialog). The calling pipeline
    * thread blocks until the user presses "Подтвердить" or "Отклонить" in the chat.
    */
-  public boolean awaitFilePermission(FilePermissionRequest request) {
-    CompletableFuture<Boolean> decision = new CompletableFuture<>();
+  public FilePermissionDecision awaitFilePermission(FilePermissionRequest request, AppState state) {
+    CompletableFuture<FilePermissionDecision> decision = new CompletableFuture<>();
     Runnable show = () -> {
       try {
-        Node card = permissionCard(request, decision);
+        if (decision.isDone()) return;
+        // The switch may have changed while the FX task was queued.
+        if (request.canAutoConfirm() && state.fileToolApprovalMode.get() == FileToolApprovalMode.AUTO_CONFIRM) {
+          decision.complete(FilePermissionDecision.AUTOMATIC);
+          return;
+        }
+        Node card = permissionCard(request, decision, state);
+        if (decision.isDone()) return;
         pendingPermissionCard = card;
-        scrollAnchor.beforeChange();
         conversation.getChildren().add(card);
+        scroll.contentChanged();
         scrollToBottom();
       } catch (Throwable e) {
         pendingPermissionCard = null;
-        decision.complete(false);
+        decision.complete(FilePermissionDecision.DENIED);
       }
     };
     if (javafx.application.Platform.isFxApplicationThread()) show.run();
@@ -311,15 +368,16 @@ public final class ChatPage extends BorderPane {
     try {
       return decision.get();
     } catch (InterruptedException e) {
+      decision.complete(FilePermissionDecision.DENIED);
       Thread.currentThread().interrupt();
-      return false;
+      return FilePermissionDecision.DENIED;
     } catch (java.util.concurrent.ExecutionException e) {
-      return false;
+      return FilePermissionDecision.DENIED;
     }
   }
 
   /** Inline approval card; after the decision it stays in the chat as a record. */
-  private Node permissionCard(FilePermissionRequest request, CompletableFuture<Boolean> decision) {
+  private Node permissionCard(FilePermissionRequest request, CompletableFuture<FilePermissionDecision> decision, AppState state) {
     String action = switch (request.operation()) {
       case "command" -> "Выполнить команду";
       case "read" -> "Прочитать файл";
@@ -339,22 +397,6 @@ public final class ChatPage extends BorderPane {
 
     Button approve = new Button("Подтвердить");
     Button deny = new Button("Отклонить");
-    approve.setOnAction(e -> {
-      if (decision.isDone()) return;
-      approve.setDisable(true);
-      deny.setDisable(true);
-      title.setText("Подтверждено · " + action);
-      pendingPermissionCard = null;
-      decision.complete(true);
-    });
-    deny.setOnAction(e -> {
-      if (decision.isDone()) return;
-      approve.setDisable(true);
-      deny.setDisable(true);
-      title.setText("Отклонено · " + action);
-      pendingPermissionCard = null;
-      decision.complete(false);
-    });
     HBox actions = new HBox(8, approve, deny);
     actions.setAlignment(Pos.CENTER_LEFT);
 
@@ -362,6 +404,33 @@ public final class ChatPage extends BorderPane {
     card.setFillWidth(true);
     card.setPadding(new Insets(10, 12, 10, 12));
     card.getStyleClass().add("assistant-bubble");
+
+    Consumer<Boolean> resolve = accepted -> {
+      if (decision.isDone()) return;
+      title.setText((accepted ? "Подтверждено · " : "Отклонено · ") + action);
+      decision.complete(accepted ? FilePermissionDecision.MANUAL : FilePermissionDecision.DENIED);
+    };
+    approve.setOnAction(e -> resolve.accept(true));
+    deny.setOnAction(e -> resolve.accept(false));
+    javafx.beans.value.ChangeListener<FileToolApprovalMode> autoListener = (o, old, value) -> {
+      if (value == FileToolApprovalMode.AUTO_CONFIRM && request.canAutoConfirm() && !decision.isDone()) {
+        title.setText("Автоподтверждено · " + action);
+        decision.complete(FilePermissionDecision.AUTOMATIC);
+      }
+    };
+    state.fileToolApprovalMode.addListener(autoListener);
+    decision.whenComplete((accepted, error) -> {
+      Runnable cleanup = () -> {
+        state.fileToolApprovalMode.removeListener(autoListener);
+        approve.setDisable(true);
+        deny.setDisable(true);
+        if ((accepted == null || !accepted.allowed()) && title.getText().startsWith("Запрос доступа"))
+          title.setText("Отменено · " + action);
+        if (pendingPermissionCard == card) pendingPermissionCard = null;
+      };
+      if (javafx.application.Platform.isFxApplicationThread()) cleanup.run();
+      else javafx.application.Platform.runLater(cleanup);
+    });
     return card;
   }
 
@@ -415,15 +484,19 @@ public final class ChatPage extends BorderPane {
   }
 
   /** Text and actual file changes share the same message bubble in chronological order. */
-  private static Node renderReplyTimeline(ChatMessage message, boolean thinking, AppState state) {
-    boolean showActivities=state.showChatToolCalls.get(), yellow=state.showChatRecoverableErrors.get(), red=state.showChatFatalErrors.get();
-    if (message.inlineDiffs().stream().noneMatch(d -> d.issue()!=null ? (d.issue().retryable()?yellow:red) : !d.activity() || showActivities))
-      return renderMessage(message.text(), thinking, state.lightTheme.get());
+  private Node renderReplyTimeline(ChatMessage message, boolean thinking, AppState state, MockupRenderer.Session mockups) {
+    boolean showActivities=state.showChatToolCalls.get(), showActions=state.showChatActions.get(), yellow=state.showChatRecoverableErrors.get(), red=state.showChatFatalErrors.get();
+    if (message.inlineDiffs().stream().noneMatch(d -> d.action()!=null ? showActions : d.issue()!=null ? (d.issue().retryable()?yellow:red) : !d.activity() || showActivities))
+      return renderMessage(message.text(), thinking, state.lightTheme.get(), mockups);
     VBox timeline = new VBox(10);
     timeline.setMinWidth(0);
     timeline.setFillWidth(true);
-    for (ChatDiffLayout.Part part : ChatDiffLayout.timeline(message, showActivities,yellow,red)) {
-      if (part.issue()!=null) {
+    for (ChatDiffLayout.Part part : ChatDiffLayout.timeline(message, showActivities,yellow,red,showActions)) {
+      if (part.action()!=null) {
+        ToolActionCard card = actionCards.computeIfAbsent(part.action().id(), id -> new ToolActionCard(ChatPage::diffBlock));
+        card.update(part.action(), state.lightTheme.get());
+        timeline.getChildren().add(card);
+      } else if (part.issue()!=null) {
         timeline.getChildren().add(issueCard(part.issue(),state.lightTheme.get()));
       } else if (part.activity()) {
         Label activity = Ui.label("Tool called: " + part.text(), "muted");
@@ -431,7 +504,7 @@ public final class ChatPage extends BorderPane {
         activity.setStyle("-fx-border-color: -fx-text-base-color; -fx-border-radius: 7; -fx-background-radius: 7; -fx-padding: 4 10; -fx-font-size: 11px;");
         timeline.getChildren().add(activity);
       } else if (!part.diff()) {
-        timeline.getChildren().add(renderMessage(part.text(), thinking, state.lightTheme.get()));
+        timeline.getChildren().add(renderMessage(part.text(), thinking, state.lightTheme.get(), mockups));
       } else {
         VBox inlineDiff = new VBox(6, Ui.label("File Diff", "card-title"), diffBlock(part.text()));
         inlineDiff.setMinWidth(0);
@@ -501,8 +574,9 @@ public final class ChatPage extends BorderPane {
   }
 
   /** Parse complete Markdown blocks, including the currently streamed tail. */
-  private static Node renderMessage(String value, boolean thinking, boolean light) {
-    return ChatMarkdownRenderer.render(value, thinking, light, ChatPage::codeBlock, text -> {
+  private static Node renderMessage(String value, boolean thinking, boolean light, MockupRenderer.Session mockups) {
+    return ChatMarkdownRenderer.render(value, thinking, light, (lang, source) ->
+        !thinking && "neuralsoul-html".equals(lang) ? mockups.renderHtml(source,light) : codeBlock(lang,source), text -> {
       if (text == null || text.isEmpty()) return selectableText("", thinking);
       Text token = new Text(text);
       UiStyles.chatInline(token, thinking, false);

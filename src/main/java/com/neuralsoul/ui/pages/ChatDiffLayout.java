@@ -7,7 +7,8 @@ import java.util.*;
 /** Presentation-only association; streaming replacements keep their list position. */
 final class ChatDiffLayout {
   record Layout(Map<Integer, List<ChatMessage>> attachments, Set<Integer> embedded) {}
-  record Part(String text, boolean diff, boolean activity, com.neuralsoul.model.AgentIssue issue) {
+  record Part(String text, boolean diff, boolean activity, com.neuralsoul.model.AgentIssue issue, com.neuralsoul.model.ToolAction action) {
+    Part(String text, boolean diff, boolean activity, com.neuralsoul.model.AgentIssue issue) { this(text,diff,activity,issue,null); }
     Part(String text, boolean diff, boolean activity) { this(text,diff,activity,null); }
     Part(String text, boolean diff) { this(text, diff, false); }
   }
@@ -20,15 +21,20 @@ final class ChatDiffLayout {
   }
 
   static List<Part> timeline(ChatMessage message, boolean showActivities, boolean showRecoverable, boolean showFatal) {
+    return timeline(message,showActivities,showRecoverable,showFatal,true);
+  }
+
+  static List<Part> timeline(ChatMessage message, boolean showActivities, boolean showRecoverable, boolean showFatal, boolean showActions) {
     if (message.inlineDiffs().isEmpty()) return List.of(new Part(message.text(), false));
     List<Part> parts = new ArrayList<>();
     int from = 0;
     for (ChatMessage.InlineDiff change : message.inlineDiffs()) {
+      if (change.action()!=null && !showActions) continue;
       if (change.activity() && !showActivities) continue;
       if (change.issue()!=null && !(change.issue().retryable()?showRecoverable:showFatal)) continue;
       String before = message.text().substring(from, change.offset()).strip();
       if (!before.isEmpty()) parts.add(new Part(before, false));
-      parts.add(new Part(change.diff(), !change.activity() && change.issue()==null, change.activity(),change.issue()));
+      parts.add(new Part(change.diff(), !change.activity() && change.issue()==null && change.action()==null, change.activity(),change.issue(),change.action()));
       from = change.offset();
     }
     String after = message.text().substring(from).strip();

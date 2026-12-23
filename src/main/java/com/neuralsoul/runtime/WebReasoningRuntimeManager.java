@@ -129,14 +129,8 @@ public final class WebReasoningRuntimeManager implements AutoCloseable {
     }
     Collections.addAll(command,
         "--host", "127.0.0.1", "--port", Integer.toString(PORT),
-        "-t", Integer.toString(cfg.threads()),
-        "--ctx-size", Integer.toString(cfg.ctxSize()),
-        "--parallel", "1",
-        "--batch-size", Integer.toString(cfg.batchSize()),
-        "--ubatch-size", Integer.toString(cfg.ubatchSize()),
-        "--cache-type-k", cfg.cacheTypeK(), "--cache-type-v", cfg.cacheTypeV());
-
-    com.neuralsoul.model.FlashAttention.appendArgs(command, cfg.flashAttention());
+        "-t", Integer.toString(cfg.threads()));
+    cfg.llamaParameters().appendArgs(command);
     CudaModelPlacement combined = CudaModelPlacement.resolve(cfg.device());
     if (combined != null) {
       combined.appendArgs(command);

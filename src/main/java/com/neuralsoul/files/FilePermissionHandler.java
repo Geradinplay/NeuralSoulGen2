@@ -2,5 +2,5 @@ package com.neuralsoul.files;
 
 @FunctionalInterface
 public interface FilePermissionHandler {
-  boolean request(FilePermissionRequest request);
+  FilePermissionDecision request(FilePermissionRequest request);
 }

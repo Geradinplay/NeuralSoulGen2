@@ -19,6 +19,7 @@ public final class GrowingMessageInput extends TextArea {
   private static final double MAX_SCENE_FRACTION = 0.32;
   private final Text measure = new Text();
   private boolean resizeQueued;
+  private java.util.function.BooleanSupplier attachmentPaste = () -> false;
   private final ChangeListener<Number> sceneSize = (o, a, b) -> scheduleResize();
 
   public GrowingMessageInput() {
@@ -38,6 +39,16 @@ public final class GrowingMessageInput extends TextArea {
       if (newScene != null) newScene.heightProperty().addListener(sceneSize);
       scheduleResize();
     });
+  }
+
+  /** Native paste is left intact for text; clipboard attachments use the chat draft. */
+  public void setAttachmentPaste(java.util.function.BooleanSupplier handler) {
+    attachmentPaste = java.util.Objects.requireNonNull(handler);
+  }
+
+  @Override public void paste() {
+    if (isDisabled() || !isEditable()) return;
+    if (!attachmentPaste.getAsBoolean()) super.paste();
   }
 
   private void scheduleResize() {

@@ -32,6 +32,14 @@ public record ModelLaunchConfig(
     vision = vision == null ? VisionLaunchConfig.disabled() : vision;
   }
 
+  public LlamaRuntimeParameters llamaParameters() {
+    return new LlamaRuntimeParameters(ctxSize, parallel, batchSize, ubatchSize, cacheTypeK, cacheTypeV, flashAttention);
+  }
+
+  public int contextPerSlot() {
+    return remote == null ? llamaParameters().contextPerSlot() : ctxSize;
+  }
+
   public ModelLaunchConfig withVision(VisionLaunchConfig value) {
     return new ModelLaunchConfig(name, modelPath, device, roles, threads, ctxSize, maxOutputTokens,
         parallel, batchSize, ubatchSize, cacheTypeK, cacheTypeV, flashAttention, extraLaunchArgs,

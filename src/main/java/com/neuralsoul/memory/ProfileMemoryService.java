@@ -37,6 +37,7 @@ public final class ProfileMemoryService implements MemoryService {
   public CompletableFuture<String> summarize(Instant f,Instant t){return current().summarize(f,t);}
   public void flushConversation(List<String> m){System.out.println("[Memory/Profile] flush profile="+active().label()+" messages="+(m==null?0:m.size()));current().flushConversation(m);}
   public List<MemoryRecord> search(String q,int l,double s){System.out.println("[Memory/Profile] search profile="+active().label()+" limit="+l+" minScore="+s);return current().search(q,l,s);}
+  @Override public boolean semanticSearchEnabled(){return current().semanticSearchEnabled();}
   public List<MemoryRecord> searchDeep(String q,int l,double s){System.out.println("[Memory/Profile] deep-search profile="+active().label()+" limit="+l+" minScore="+s);return current().searchDeep(q,l,s);}
   public List<com.neuralsoul.model.AgentIssue> drainOperationIssues(){return current().drainOperationIssues();}
   public List<com.neuralsoul.model.AgentIssue> drainSaveIssues(){return current().drainSaveIssues();}

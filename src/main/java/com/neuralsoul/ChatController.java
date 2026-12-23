@@ -75,7 +75,10 @@ final class ChatController {
         }
       };
       state.systemRunning.addListener((obs, oldValue, value) -> refreshContext.run());
-      state.busy.addListener((obs, oldValue, value) -> refreshContext.run());
+      state.busy.addListener((obs, oldValue, value) -> {
+        if (!value) interruptRunningActions();
+        refreshContext.run();
+      });
       state.mode.addListener((obs, oldValue, value) -> refreshContext.run());
       state.activeProfile.addListener((obs, oldValue, value) -> refreshContext.run());
       state.memorySettings.contextMessages.addListener((obs, oldValue, value) -> refreshContext.run());
@@ -117,6 +120,7 @@ final class ChatController {
                       }
                       case AGENT_ISSUE -> updateStreamingReply(ensureStreamingReply().appendIssue(event.issue()));
                       case TOOL_CALL -> updateStreamingReply(ensureStreamingReply().appendActivity(event.text()));
+                      case TOOL_ACTION -> updateStreamingReply(ensureStreamingReply().upsertAction(event.action()));
                       case THINK_START -> {
                         memoryAgentActive = true;
                         memoryAgentVisibleSinceNanos = System.nanoTime();
@@ -242,6 +246,15 @@ final class ChatController {
   }
   // JavaFX thread only. The message itself owns the timeline so UI re-renders and
   // active-agent changes cannot detach diffs from their text positions.
+  private void interruptRunningActions() {
+    for (int i = state.messages.size() - 1; i >= 0; i--) {
+      ChatMessage message = state.messages.get(i);
+      if ("Вы".equals(message.author())) break;
+      ChatMessage updated = message.interruptActions();
+      if (updated != message) state.messages.set(i, updated);
+    }
+  }
+
   private ChatMessage ensureStreamingReply() {
     if (streamingMessageIndex < 0 || streamingMessageIndex >= state.messages.size()) {
       liveDraft.reset();

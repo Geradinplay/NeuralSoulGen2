@@ -28,7 +28,7 @@ public final class LiveChatDraft {
     // Errors received during a provisional pass survive even if that pass is rejected.
     for (ChatMessage.InlineDiff item : message.inlineDiffs()) {
       items.add(new ChatMessage.InlineDiff(Math.min(item.offset(), text.length()),
-          item.diff(), item.activity(), item.issue()));
+          item.diff(), item.activity(), item.issue(), item.action()));
     }
     return new ChatMessage(message.author(), text, message.avatarCommands(), message.time(),
         items, message.attachments());

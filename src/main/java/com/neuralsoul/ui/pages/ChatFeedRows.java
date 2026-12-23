@@ -5,19 +5,20 @@ import javafx.scene.Node;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import java.util.*;
-import java.util.function.BiFunction;
+import com.neuralsoul.mockup.MockupRenderer;
 import java.util.function.Supplier;
 
 /** Reconcile an immutable chat model with stable JavaFX rows, instead of clearing the feed per token. */
 final class ChatFeedRows {
-  private record Row(ChatMessage message,List<ChatMessage> legacyDiffs,StackPane container) {}
+  private record Row(ChatMessage message,List<ChatMessage> legacyDiffs,StackPane container,MockupRenderer.Session mockups) {}
+  @FunctionalInterface interface Renderer { Node render(ChatMessage message,List<ChatMessage> diffs,MockupRenderer.Session mockups); }
   private final VBox conversation;
-  private final BiFunction<ChatMessage,List<ChatMessage>,Node> renderer;
+  private final Renderer renderer;
   private final Supplier<Node> emptyRenderer;
   private Map<Integer,Row> rows = new HashMap<>();
   private Node empty;
 
-  ChatFeedRows(VBox conversation,BiFunction<ChatMessage,List<ChatMessage>,Node> renderer,
+  ChatFeedRows(VBox conversation,Renderer renderer,
                Supplier<Node> emptyRenderer) {
     this.conversation=conversation;
     this.renderer=renderer;
@@ -42,13 +43,21 @@ final class ChatFeedRows {
         container.setAlignment(javafx.geometry.Pos.TOP_LEFT);
         container.setMinWidth(0);
         container.setMaxWidth(Double.MAX_VALUE);
-        container.getChildren().setAll(renderer.apply(message,diffs));
-        previous=new Row(message,diffs,container);
+        // Retain isolated HTML workers and their interactive state while the row streams.
+        MockupRenderer.Session mockups=previous!=null && previous.message().author().equals(message.author())
+            && previous.message().time().equals(message.time()) ? previous.mockups() : new MockupRenderer.Session();
+        mockups.begin();
+        container.getChildren().setAll(renderer.render(message,diffs,mockups));
+        mockups.end();
+        previous=new Row(message,diffs,container,mockups);
       }
       updated.put(i,previous);
       desired.add(previous.container());
     }
     if(permission!=null) desired.add(permission);
+    Set<MockupRenderer.Session> retained=Collections.newSetFromMap(new IdentityHashMap<>());
+    updated.values().forEach(row->retained.add(row.mockups()));
+    rows.values().forEach(row->{if(!retained.contains(row.mockups()))row.mockups().close();});
     rows=updated;
 
     // Preserve identical prefix and suffix, including selection and open image/code controls.

@@ -194,7 +194,7 @@ public final class AutomaticModelPlacement {
       if (!cfg.enabled()) continue;
       if (model.memoryOnly) {
         if (!memoryAdded) {
-          out.add(new Request(Purpose.MEMORY, model, 2048, 1, 1, false));
+          out.add(new Request(Purpose.MEMORY, model, cfg.ctxSize(), cfg.parallel(), 1, false));
           memoryAdded = true;
         }
         continue;
@@ -225,7 +225,7 @@ public final class AutomaticModelPlacement {
       ModelAssignment summary = findEnabled(state, profile, summaryKey);
       if (summary != null && summary != main) {
         ModelAssignment.ProfileConfig cfg = state.modelProfileConfig(profile, summary);
-        out.add(new Request(Purpose.SUMMARY, summary, cfg.ctxSize(), 1, 4, true));
+        out.add(new Request(Purpose.SUMMARY, summary, cfg.ctxSize(), cfg.parallel(), 4, true));
       }
     }
 

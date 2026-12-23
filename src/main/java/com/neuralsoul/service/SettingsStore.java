@@ -150,6 +150,7 @@ public final class SettingsStore {
     s.showChatRecoverableErrors.set(getBoolean("chat.showRecoverableErrors", true));
     s.showChatFatalErrors.set(getBoolean("chat.showFatalErrors", true));
     s.showChatToolCalls.set(getBoolean("chat.showToolCalls", false));
+    s.showChatActions.set(getBoolean("chat.showActions", true));
     s.showChatAnimations.set(getBoolean("chat.showAnimations", true));
     s.showChatExpressions.set(getBoolean("chat.showExpressions", true));
     s.voice.set(getBoolean("voice", false));
@@ -183,7 +184,7 @@ public final class SettingsStore {
     // Since Gen2 prompt UI no longer has a separate Memory Agent editor, migrate its
     // instructions into the general prompt once. This keeps existing installations intact.
     if (legacyMemoryPrompt != null && !legacyMemoryPrompt.isBlank()
-        && !generalPrompt.contains("MEMORY RECALL TOOL:")) {
+        && !com.neuralsoul.config.AgentPrompts.hasMemoryRecallSection(generalPrompt)) {
       generalPrompt = generalPrompt.stripTrailing() + "\n\n" + legacyMemoryPrompt.trim();
       System.out.println("[Prompt] Migrated Memory Agent instructions into General prompt");
     }
@@ -481,6 +482,7 @@ public final class SettingsStore {
     put("chat.showRecoverableErrors", s.showChatRecoverableErrors.get());
     put("chat.showFatalErrors", s.showChatFatalErrors.get());
     put("chat.showToolCalls", s.showChatToolCalls.get());
+    put("chat.showActions", s.showChatActions.get());
     put("chat.showAnimations", s.showChatAnimations.get());
     put("chat.showExpressions", s.showChatExpressions.get());
     put("voice", s.voice.get());

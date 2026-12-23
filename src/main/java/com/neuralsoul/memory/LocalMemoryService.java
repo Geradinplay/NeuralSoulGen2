@@ -42,17 +42,30 @@ public final class LocalMemoryService implements MemoryService {
     }catch(Exception e){System.out.println("[Memory] load failed: "+e);}
   }
   public synchronized void save(){
-    try{
-      Files.createDirectories(file.getParent());
-      List<String> lines=new ArrayList<>();
-      for(MemoryRecord r:records) lines.add(r.id()+"\t"+r.createdAt()+"\t"+r.type()+"\t"+escape(r.text()));
-      Files.write(file,lines,StandardCharsets.UTF_8);
-    }catch(Exception e){System.out.println("[Memory] save failed: "+e);}
+    try { saveStrict(); }
+    catch(Exception e){System.out.println("[Memory] save failed: "+e);}
   }
-  private String escape(String s){return s.replace("\\","\\\\").replace("\t","\\t").replace("\n","\\n");}
+  private void saveStrict() throws IOException {
+    Files.createDirectories(file.toAbsolutePath().getParent());
+    List<String> lines=new ArrayList<>();
+    for(MemoryRecord r:records) lines.add(r.id()+"\t"+r.createdAt()+"\t"+r.type()+"\t"+escape(r.text()));
+    Path temp=Files.createTempFile(file.toAbsolutePath().getParent(), ".memory-", ".tmp");
+    try {
+      Files.write(temp,lines,StandardCharsets.UTF_8);
+      try (var channel=java.nio.channels.FileChannel.open(temp, StandardOpenOption.WRITE)) { channel.force(true); }
+      Files.move(temp,file.toAbsolutePath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+    } finally { Files.deleteIfExists(temp); }
+  }
+  /** Same checkpoint UUID replaces the previous version; failed writes remain retryable. */
+  synchronized void putRecovered(MemoryRecord record) throws IOException {
+    records.removeIf(r -> r.id().equals(record.id()));
+    records.add(record);
+    saveStrict();
+  }
+  private String escape(String s){return s.replace("\\","\\\\").replace("\t","\\t").replace("\n","\\n").replace("\r","\\r");}
   private String unescape(String s){
     StringBuilder o=new StringBuilder(); boolean esc=false;
-    for(char c:s.toCharArray()){if(esc){o.append(c=='n'?'\n':c=='t'?'\t':c);esc=false;}else if(c=='\\')esc=true;else o.append(c);}
+    for(char c:s.toCharArray()){if(esc){o.append(c=='n'?'\n':c=='t'?'\t':c=='r'?'\r':c);esc=false;}else if(c=='\\')esc=true;else o.append(c);}
     if(esc)o.append('\\'); return o.toString();
   }
 

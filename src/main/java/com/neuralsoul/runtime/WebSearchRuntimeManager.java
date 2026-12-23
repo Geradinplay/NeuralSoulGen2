@@ -80,13 +80,9 @@ public final class WebSearchRuntimeManager implements AutoCloseable {
       for (LoraLaunchConfig l : cfg.loras()) args.add(workingDirectory.relativize(l.path().toAbsolutePath().normalize()) + ":" + l.scale());
       command.add("--lora-scaled"); command.add(String.join(",", args));
     }
-    Collections.addAll(command, "--host", "127.0.0.1", "--port", Integer.toString(PORT), "-t", Integer.toString(cfg.threads()),
-        "--ctx-size", Integer.toString(cfg.ctxSize()), "--parallel", Integer.toString(cfg.parallel()),
-        "--batch-size", Integer.toString(cfg.batchSize()), "--ubatch-size", Integer.toString(cfg.ubatchSize()),
-        "--cache-type-k", cfg.cacheTypeK(), "--cache-type-v", cfg.cacheTypeV(),
-        "--reasoning-budget", "0");
-
-    com.neuralsoul.model.FlashAttention.appendArgs(command, cfg.flashAttention());
+    Collections.addAll(command, "--host", "127.0.0.1", "--port", Integer.toString(PORT), "-t", Integer.toString(cfg.threads()));
+    cfg.llamaParameters().appendArgs(command);
+    Collections.addAll(command, "--reasoning-budget", "0");
     CudaModelPlacement combined = CudaModelPlacement.resolve(cfg.device());
     if (combined != null) {
       combined.appendArgs(command);

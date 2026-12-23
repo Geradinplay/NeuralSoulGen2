@@ -47,8 +47,6 @@ final class SystemLifecycleController {
   private final Runnable refreshStatuses;
   private final java.util.function.Consumer<Boolean> updateHeaderSystemButton;
   private final java.util.function.Consumer<String> navigate;
-  private record MemoryLaunchSettings(int threads, java.nio.file.Path modelPath, String device,
-                                      boolean automatic, boolean allowRamOffload, String flashAttention, String extraLaunchArgs) {}
   private volatile String ttsStartupError;
   String ttsStartupError() { return ttsStartupError; }
   SystemLifecycleController(Stage stage, AppState state, SettingsStore store, ServiceLocator services, GenerationPipeline pipeline, RuntimeLifecycleManager runtimeLifecycle, ModelRuntimeManager runtime, MemoryService memory, MemoryEmbeddingRuntimeManager memoryEmbeddingRuntime, WebSearchRuntimeManager webSearchRuntime, WebReasoningRuntimeManager webReasoningRuntime, GeneralAgentRuntimeManager generalAgentRuntime, SummarizationRuntimeManager summarizationRuntime, WhisperRuntimeManager whisperRuntime, WebSearchAgent webSearchAgent, VoiceInputController voiceInput, Sidebar sidebar, QdrantRuntimeManager qdrantRuntime, Runnable flushMemory, Runnable refreshStatuses, java.util.function.Consumer<Boolean> updateHeaderSystemButton, java.util.function.Consumer<String> navigate) {
@@ -212,14 +210,18 @@ final class SystemLifecycleController {
                           memoryModel.fileName, memoryModel.device.get())
                       : memoryModel.device.get();
                   state.validateCombinedPlacement(memoryDevice);
-                  MemoryLaunchSettings memorySettings = new MemoryLaunchSettings(
-                      Math.max(1, (int)Math.round(state.threads.get())), memoryPath, memoryDevice,
-                      state.automatic.get(), state.allowRamOffload.get(), memoryModel.flashAttention.get(), memoryModel.extraLaunchArgs.get());
+                  ModelAssignment.ProfileConfig memoryProfile = state.modelProfileConfig(startupProfileForModels, memoryModel);
+                  ModelLaunchConfig memorySettings = new ModelLaunchConfig(
+                      memoryModel.name, memoryPath, memoryDevice, java.util.Set.copyOf(memoryProfile.roles()),
+                      Math.max(1, (int)Math.round(state.threads.get())), Math.max(256, memoryProfile.ctxSize()),
+                      Math.max(64, memoryProfile.maxOutputTokens()), Math.max(1, memoryProfile.parallel()),
+                      Math.max(32, memoryProfile.batchSize()), Math.max(32, memoryProfile.ubatchSize()),
+                      memoryProfile.cacheTypeK(), memoryProfile.cacheTypeV(), memoryProfile.flashAttention(),
+                      memoryProfile.extraLaunchArgs(), memoryProfile.isolation(), Math.max(0, (int)Math.round(state.vram.get())),
+                      state.automatic.get(), state.allowSwap.get(), state.allowRamOffload.get(), java.util.List.of());
                   startupPlan.add(new ModelLaunch<>(RuntimeKey.MEMORY_SEARCH,
                       MemoryEmbeddingRuntimeManager.class, memoryModel.name, memoryPath,
-                      memorySettings, false, (selectedRuntime, settings) -> selectedRuntime.start(
-                          settings.threads(), settings.modelPath(), settings.device(),
-                          settings.automatic(), settings.allowRamOffload(), settings.flashAttention(), settings.extraLaunchArgs())));
+                      memorySettings, false, MemoryEmbeddingRuntimeManager::start));
                 } else {
                   memoryEmbeddingRuntime.stop();
                   System.out.println("[System] Memory Search model disabled; FAST memory remains active");
@@ -306,6 +308,8 @@ final class SystemLifecycleController {
                   }
                 };
                 startupPlan.execute(startupEvents, () -> checkStartupCancelled(startupCancelled));
+                pipeline.indexRecoveredContext();
+                checkStartupCancelled(startupCancelled);
                 if (services != null) services.selectMainLlm(runtime.cloudService());
 
                 if (webSearchConfig != null) {
@@ -334,7 +338,7 @@ final class SystemLifecycleController {
                 // File Tools are built in and no longer inherit limits from a File Search GGUF.
                 pipeline.setFileSearchMaxVisited(120_000);
                 pipeline.setMainModelKey(mainModelKey);
-                pipeline.setMainContextWindowTokens(config.ctxSize());
+                pipeline.setMainContextWindowTokens(config.contextPerSlot());
                 pipeline.setMainOutputReserve(config.maxOutputTokens());
                 pipeline.setSummarizeOnContextFull(state.memorySettings.summarizeOnContextFull.get());
                 pipeline.setForceAnswerRecovery(state.forceAnswerRecovery.get());

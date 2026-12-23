@@ -6,7 +6,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
-/** Terminal execution. The caller must obtain explicit approval before invoking execute. */
+/** Terminal execution. The caller must obtain authorization (manual or auto-approval) before invoking execute. */
 public final class CommandToolService {
   private CommandToolService() {}
   public record Request(String shell, Path directory, String command) {}
@@ -20,7 +20,11 @@ public final class CommandToolService {
     if (!directory.isAbsolute() || !Files.isDirectory(directory)) throw new IllegalArgumentException("Working directory must be an existing absolute directory");
     return new Request(shell, directory.normalize(), fields[2]);
   }
+  @FunctionalInterface public interface OutputListener { void update(String output) throws InterruptedException; }
   public static String execute(Request request, Cancellation cancellation) throws IOException, InterruptedException {
+    return execute(request, cancellation, output -> {});
+  }
+  public static String execute(Request request, Cancellation cancellation, OutputListener updates) throws IOException, InterruptedException {
     if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) return "COMMAND_TOOL_ERROR: Windows required";
     cancellation.check();
     String windows = System.getenv("SystemRoot");
@@ -40,9 +44,17 @@ public final class CommandToolService {
       process.getOutputStream().close();
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
       boolean timeout = false;
+      long lastUpdate = 0;
+      String lastOutput = "";
       while (true) {
         cancellation.check();
         process.descendants().forEach(children::add);
+        long now = System.nanoTime();
+        if (now - lastUpdate >= TimeUnit.MILLISECONDS.toNanos(400)) {
+          String output = "stdout:\n" + stdout.text() + "\nstderr:\n" + stderr.text();
+          if (!output.equals(lastOutput)) { updates.update(output); lastOutput = output; }
+          lastUpdate = now;
+        }
         if (process.waitFor(100, TimeUnit.MILLISECONDS)) break;
         if (System.nanoTime() >= deadline) { timeout = true; break; }
       }

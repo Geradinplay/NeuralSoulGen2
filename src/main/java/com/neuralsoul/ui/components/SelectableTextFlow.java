@@ -189,6 +189,18 @@ public final class SelectableTextFlow {
         if (!dragging || root.getScene() == null) { stop(); return; }
         if (now - lastScroll < 25_000_000L) return;
         lastScroll = now;
+        ChatViewport chat = outerChatViewport();
+        if (chat != null) {
+          Bounds visible = chat.visibleBoundsInScene();
+          if (visible != null) {
+            double delta = mouseY < visible.getMinY() + 16 ? -12
+                : mouseY > visible.getMaxY() - 16 ? 12 : 0;
+            if (delta != 0 && chat.scrollByPixels(delta)) {
+              end = position(mouseX, mouseY); redraw();
+            }
+          }
+          return;
+        }
         ScrollPane pane = outerScroll();
         if (pane == null || pane.getContent() == null) return;
         Node viewport = pane.lookup(".viewport");
@@ -237,7 +249,7 @@ public final class SelectableTextFlow {
         }
       });
       root.addEventFilter(MouseEvent.MOUSE_CLICKED, e -> {
-        if (dragged && e.getButton() == MouseButton.PRIMARY) { dragged = false; e.consume(); }
+        if (dragged && e.getButton() == MouseButton.PRIMARY) { dragged = false; if (!interactive(e.getTarget())) e.consume(); }
       });
       root.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
         if (!e.isShortcutDown() || interactive(e.getTarget())) return;
@@ -262,6 +274,12 @@ public final class SelectableTextFlow {
       });
     }
 
+    private ChatViewport outerChatViewport() {
+      for (Node n = root.getParent(); n != null; n = n.getParent())
+        if (n instanceof ChatViewport chat) return chat;
+      return null;
+    }
+
     private ScrollPane outerScroll() {
       for (Node n = root.getParent(); n != null; n = n.getParent())
         if (n instanceof ScrollPane pane) return pane;
@@ -270,7 +288,8 @@ public final class SelectableTextFlow {
     private boolean interactive(Object target) {
       for (Node n = target instanceof Node node ? node : null; n != null && n != root; n = n.getParent()) {
         if (n instanceof javafx.scene.control.ButtonBase || n instanceof javafx.scene.control.TextInputControl
-            || n instanceof ScrollBar) return true;
+            || n instanceof javafx.scene.control.Slider || n instanceof javafx.scene.control.ComboBoxBase<?>
+            || n instanceof ScrollBar || Boolean.TRUE.equals(n.getProperties().get("neuralsoul.mockup"))) return true;
       }
       return false;
     }

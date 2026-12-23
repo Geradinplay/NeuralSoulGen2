@@ -53,6 +53,7 @@ public final class Icons {
           Map.entry(
               "refresh",
               "M21 8 A9 9 0 0 0 4 6 L1 9 M1 3 V9 H7 M3 16 A9 9 0 0 0 20 18 L23 15 M17 15 H23 V21"),
+          Map.entry("shield-check", "M12 2 L21 6 V12 Q21 18 12 22 Q3 18 3 12 V6 Z M8 12 L11 15 L16 9"),
           Map.entry("trash", "M4 6 H20 M9 6 V3 H15 V6 M6 6 L7 22 H17 L18 6 M10 10 V18 M14 10 V18"));
 
   public static StackPane of(String name) {

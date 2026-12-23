@@ -2,8 +2,10 @@ package com.neuralsoul.files;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.neuralsoul.files.editing.FileBackupHistory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -51,7 +53,7 @@ final class FileToolServiceTest {
     assertTrue(result.contains(target.toAbsolutePath().normalize().toString()));
   }
 
-  @Test void patchIsExactAndCreatesBackup() throws Exception {
+  @Test void patchIsExactAndUsesBackupHistory() throws Exception {
     Path file = temp.resolve("config.txt");
     Files.writeString(file, "timeout=60\n", StandardCharsets.UTF_8);
 
@@ -60,6 +62,17 @@ final class FileToolServiceTest {
 
     assertTrue(result.startsWith("FILE_TOOL_RESULT patch"));
     assertEquals("timeout=30\n", Files.readString(file));
-    assertEquals("timeout=60\n", Files.readString(temp.resolve("config.txt.neuralsoul.bak")));
+    // Snapshots now live in asynchronous FileBackupHistory, not beside the edited file.
+    assertFalse(Files.exists(temp.resolve("config.txt.neuralsoul.bak")));
+    if (FileBackupHistory.enabled()) {
+      assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+        FileBackupHistory.Entry entry;
+        while ((entry = FileBackupHistory.list().stream()
+            .filter(e -> e.originalPath().equals(file.toAbsolutePath().normalize().toString()))
+            .findFirst().orElse(null)) == null) Thread.sleep(20);
+        assertEquals("timeout=60\n", Files.readString(entry.oldFile()));
+        assertEquals("timeout=30\n", Files.readString(entry.resultFile()));
+      });
+    }
   }
 }

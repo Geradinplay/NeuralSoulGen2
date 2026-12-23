@@ -102,9 +102,9 @@ public final class SummarizationRuntimeManager implements AutoCloseable {
 
     ModelLaunchConfig launch = new ModelLaunchConfig(
         model.name, modelPath, device, Set.copyOf(cfg.roles()),
-        Math.max(1, (int)Math.round(state.threads.get())), Math.max(1024, cfg.ctxSize()),
-        Math.min(384, Math.max(128, cfg.maxOutputTokens())),
-        1, Math.max(32, cfg.batchSize()), Math.max(32, cfg.ubatchSize()),
+        Math.max(1, (int)Math.round(state.threads.get())), Math.max(256, cfg.ctxSize()),
+        Math.min(384, Math.max(64, cfg.maxOutputTokens())),
+        Math.max(1, cfg.parallel()), Math.max(32, cfg.batchSize()), Math.max(32, cfg.ubatchSize()),
         cfg.cacheTypeK(), cfg.cacheTypeV(), cfg.flashAttention(), cfg.extraLaunchArgs(), cfg.isolation(), Math.max(0, (int)Math.round(state.vram.get())),
         state.automatic.get(), state.allowSwap.get(), state.allowRamOffload.get(), loras);
     return new SummarizationTarget(false, normalize(model.fileName), model.name, launch,
@@ -119,7 +119,7 @@ public final class SummarizationRuntimeManager implements AutoCloseable {
       return new SummarizationTarget(true, normalize(main.fileName), "Main LLM — " + launch.name(), launch, maxTokens);
     }
     return new SummarizationTarget(true, normalize(main.fileName), "Main LLM — " + main.name, null,
-        Math.min(384, Math.max(128, cfg.maxOutputTokens())));
+        Math.min(384, Math.max(64, cfg.maxOutputTokens())));
   }
 
   public synchronized void start(SummarizationTarget target) throws Exception {
@@ -159,15 +159,9 @@ public final class SummarizationRuntimeManager implements AutoCloseable {
     }
     Collections.addAll(command,
         "--host", "127.0.0.1", "--port", Integer.toString(PORT),
-        "-t", Integer.toString(cfg.threads()),
-        "--ctx-size", Integer.toString(cfg.ctxSize()),
-        "--parallel", "1",
-        "--batch-size", Integer.toString(cfg.batchSize()),
-        "--ubatch-size", Integer.toString(cfg.ubatchSize()),
-        "--cache-type-k", cfg.cacheTypeK(), "--cache-type-v", cfg.cacheTypeV(),
-        "--reasoning-budget", "0");
-
-    com.neuralsoul.model.FlashAttention.appendArgs(command, cfg.flashAttention());
+        "-t", Integer.toString(cfg.threads()));
+    cfg.llamaParameters().appendArgs(command);
+    Collections.addAll(command, "--reasoning-budget", "0");
     CudaModelPlacement combined = CudaModelPlacement.resolve(cfg.device());
     if (combined != null) {
       combined.appendArgs(command);
@@ -246,14 +240,14 @@ public final class SummarizationRuntimeManager implements AutoCloseable {
   private OpenAiLlmService createClient(int port, int maxOutputTokens) {
     EndpointConfig ep = new EndpointConfig("http://127.0.0.1:" + port,
         "/v1/chat/completions", "/v1/models", "", 90);
-    LlmConfig cfg = new LlmConfig(ep, "", "", 0.10, Math.max(128, maxOutputTokens));
+    LlmConfig cfg = new LlmConfig(ep, "", "", 0.10, Math.max(64, maxOutputTokens));
     return new OpenAiLlmService(() -> cfg, new HttpTransport());
   }
 
   public synchronized SummarizationTarget active() { return active; }
   /** Conservative input allowance for summary calls, excluding output and instruction overhead. */
   public synchronized int summaryInputBudget(int mainContextTokens) {
-    int ctx = active != null && active.config() != null ? active.config().ctxSize() : mainContextTokens;
+    int ctx = active != null && active.config() != null ? active.config().contextPerSlot() : mainContextTokens;
     int output = active == null ? 384 : active.maxOutputTokens();
     return Math.max(128, ctx - output - 384);
   }

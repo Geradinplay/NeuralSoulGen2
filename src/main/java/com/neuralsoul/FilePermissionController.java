@@ -3,6 +3,7 @@ package com.neuralsoul;
 import com.neuralsoul.model.*;
 import com.neuralsoul.pipeline.*;
 import com.neuralsoul.files.FilePermissionRequest;
+import com.neuralsoul.files.FilePermissionDecision;
 import com.neuralsoul.service.*;
 import com.neuralsoul.service.audio.*;
 import com.neuralsoul.config.SttConfig;
@@ -29,25 +30,28 @@ final class FilePermissionController {
   private final AppState state;
   private final BorderPane content;
   private final ChatPage chat;
+  private volatile FileToolApprovalMode approvalMode;
   FilePermissionController(Stage stage, AppState state, BorderPane content, ChatPage chat) {
     this.stage = stage;
     this.state = state;
     this.content = content;
     this.chat = chat;
+    approvalMode = state.fileToolApprovalMode.get();
+    state.fileToolApprovalMode.addListener((o, old, value) -> approvalMode = value);
   }
-  boolean requestFilePermission(FilePermissionRequest request) {
-    if (!request.operation().equals("command") && state.fileToolApprovalMode.get() == FileToolApprovalMode.AUTO_CONFIRM) {
+  FilePermissionDecision requestFilePermission(FilePermissionRequest request) {
+    if (request.canAutoConfirm() && approvalMode == FileToolApprovalMode.AUTO_CONFIRM) {
       System.out.println("[FileTool] auto-confirmed: " + request.operation() + " " + request.path());
-      return true;
+      return FilePermissionDecision.AUTOMATIC;
     }
     // Preferred UX: an approval block right inside the chat, with code highlighting.
     if (content.getCenter() == chat) {
-      boolean accepted = chat.awaitFilePermission(request);
-      System.out.println("[FileTool] chat-card decision: " + (accepted ? "accepted" : "denied")
+      FilePermissionDecision accepted = chat.awaitFilePermission(request, state);
+      System.out.println("[FileTool] chat-card decision: " + accepted.label()
           + " " + request.operation() + " " + request.path());
       return accepted;
     }
-    return showFilePermissionAlert(request);
+    return showFilePermissionAlert(request) ? FilePermissionDecision.MANUAL : FilePermissionDecision.DENIED;
   }
 
   /** Modal fallback for permission requests issued while the user is not on the chat page. */

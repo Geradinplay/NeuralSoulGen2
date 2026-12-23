@@ -53,6 +53,7 @@ public final class AppController implements AutoCloseable {
   private final WebSearchHistoryStore webSearchHistory = new WebSearchHistoryStore();
   private final MemoryService memory;
   private final MemoryController memoryController;
+  private final com.neuralsoul.recovery.ContextRecoveryManager contextRecovery;
   private final BorderPane root = new BorderPane(), content = new BorderPane();
   private final Sidebar sidebar;
   private final ChatPage chat;
@@ -96,6 +97,22 @@ public final class AppController implements AutoCloseable {
     state.avatarLipSync.addListener((o,a,b)->avatarRuntime.configureLipSync(b));
     memoryController = new MemoryController(state, services);
     this.memory = memoryController.service();
+    contextRecovery = pipeline == null ? null : new com.neuralsoul.recovery.ContextRecoveryManager(
+        java.nio.file.Path.of(System.getProperty("user.dir"), ".neuralsoul", "context-recovery"),
+        memory, QdrantRuntimeManager.PORT);
+    if (contextRecovery != null) {
+      pipeline.setContextRecovery(contextRecovery);
+      var restored = contextRecovery.restored();
+      if (restored != null) {
+        state.activeProfile.set(restored.profile());
+        if (!restored.summary().isBlank())
+          state.messages.add(new ChatMessage("Nina", "Восстановленная сводка контекста:\n" + restored.summary()));
+        for (var turn : restored.restoredTurns())
+          state.messages.add(new ChatMessage("user".equals(turn.role()) ? "Вы" : "Nina", turn.content()));
+        state.status.set("Контекст восстановлен после аварийного завершения");
+      }
+      if (!contextRecovery.healthy()) state.status.set("Аварийное сохранение: проверьте журнал recovery");
+    }
     // The Internet workspace is a persistent journal of every real WEB_SEARCH execution.
     // Load the JSON journal once on startup, then persist each new batch before exposing it in UI.
     state.webSearches.setAll(webSearchHistory.load());
@@ -129,6 +146,8 @@ public final class AppController implements AutoCloseable {
     state.showChatRecoverableErrors.addListener((o,a,b) -> store.save(state));
     state.showChatFatalErrors.addListener((o,a,b) -> store.save(state));
     state.showChatToolCalls.addListener((o,a,b) -> store.save(state));
+    state.showChatActions.addListener((o,a,b) -> store.save(state));
+    state.fileToolApprovalMode.addListener((o,a,b) -> store.save(state));
     state.showChatAnimations.addListener((o,a,b) -> store.save(state));
     state.showChatExpressions.addListener((o,a,b) -> store.save(state));
     headerSystemButton = Ui.button("Запустить систему", "play", this::toggleSystem);
@@ -213,7 +232,7 @@ public final class AppController implements AutoCloseable {
               appHeader.setCompact(width.doubleValue() < 760);
             });
     state.busy.addListener((obs, old, busy) -> { if (!busy) state.activeRoute.set(""); });
-    navigate("Главная");
+    navigate(contextRecovery != null && contextRecovery.restored() != null ? "Чат" : "Главная");
     chatController.installListener();
   }
 
@@ -314,7 +333,7 @@ public final class AppController implements AutoCloseable {
   private void interruptForVoice() { chatController.interruptForVoice(); }
   public void navigate(String name) { navigationController.navigate(name); }
   private void toggleSystem() { systemLifecycle.toggleSystem(); }
-  private boolean requestFilePermission(FilePermissionRequest request) { return filePermissions.requestFilePermission(request); }
+  private com.neuralsoul.files.FilePermissionDecision requestFilePermission(FilePermissionRequest request) { return filePermissions.requestFilePermission(request); }
 
   @Override
   public synchronized void close() {
@@ -329,6 +348,7 @@ public final class AppController implements AutoCloseable {
     webSearchAgent.close();
     runtimeLifecycle.close();
     backend.close();
+    if (contextRecovery != null) contextRecovery.close();
     try {
       store.save(state);
     } catch (RuntimeException error) {

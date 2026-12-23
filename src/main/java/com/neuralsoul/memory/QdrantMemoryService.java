@@ -48,6 +48,7 @@ public final class QdrantMemoryService implements MemoryService {
 
   public void setSemanticEnabled(boolean enabled) { this.semanticEnabled = enabled; }
   public boolean isSemanticEnabled() { return semanticEnabled; }
+  @Override public boolean semanticSearchEnabled() { return semanticEnabled; }
 
   public List<MemoryRecord> all(){return local.all();}
   public synchronized void add(String text){
@@ -95,6 +96,15 @@ public final class QdrantMemoryService implements MemoryService {
     local.flushConversation(m);
     System.out.println("[Memory] FLUSH localAfter=" + local.all().size());
     upsertNewest();
+  }
+
+  public synchronized void persistRecovered(MemoryRecord record) throws java.io.IOException {
+    local.putRecovered(record);
+  }
+  public synchronized void indexRecovered(MemoryRecord record) throws Exception {
+    local.putRecovered(record);
+    ensureCollection();
+    upsert(record);
   }
 
   public synchronized void synchronize() throws Exception {

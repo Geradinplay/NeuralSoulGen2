@@ -6,6 +6,8 @@ import com.neuralsoul.memory.*;
 import com.neuralsoul.model.Profile;
 import com.neuralsoul.model.ContextUsage;
 import com.neuralsoul.model.AgentIssue;
+import com.neuralsoul.model.ToolAction;
+import com.neuralsoul.mockup.MockupProtocol;
 import com.neuralsoul.service.api.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -15,6 +17,7 @@ import com.neuralsoul.service.http.Json;
 import com.neuralsoul.files.editing.EditEngine;
 import com.neuralsoul.files.editing.FileCommandCodec;
 import com.neuralsoul.files.FilePermissionHandler;
+import com.neuralsoul.files.FilePermissionDecision;
 import com.neuralsoul.files.FilePermissionRequest;
 import com.neuralsoul.model.ModelRole;
 import com.neuralsoul.model.AgentGraph;
@@ -78,6 +81,56 @@ public final class GenerationPipeline implements ManagedService {
   /** User turn currently owned by the active generation; used by voice interruption. */
   private long activeRequestGeneration = -1;
   private String activeRequestText = "";
+  private com.neuralsoul.recovery.ContextRecoveryManager recovery;
+  private Profile recoveryProfile = Profile.NORMAL;
+  private final StringBuilder recoveryProgress = new StringBuilder();
+  private final StringBuilder recoveryDraft = new StringBuilder();
+  private long lastRecoveryChunk;
+  public synchronized void setContextRecovery(com.neuralsoul.recovery.ContextRecoveryManager manager) {
+    recovery = manager;
+    var snapshot = manager.restored();
+    if (snapshot == null) return;
+    history.clear();
+    history.addAll(snapshot.restoredTurns());
+    conversationSummary = snapshot.summary();
+    summaryCount = snapshot.summaryCount();
+    recoveryProfile = snapshot.profile();
+    contextProfile = snapshot.profile();
+    checkpointRecovery();
+  }
+  public void indexRecoveredContext() {
+    var manager = recovery;
+    if (manager != null) manager.indexPending();
+  }
+  private synchronized void checkpointRecovery() {
+    if (recovery != null) recovery.checkpoint(recoveryProfile, conversationSummary, summaryCount,
+        history, activeRequestText, recoveryProgress.toString() + recoveryDraft);
+  }
+  private void clearRecoveryDraft() {
+    recoveryProgress.setLength(0);
+    recoveryDraft.setLength(0);
+    lastRecoveryChunk = 0;
+  }
+  private synchronized void recordRecoveryEvent(long id, PipelineEvent.Type type, String text) {
+    if (recovery == null || activeRequestGeneration != id || generation != id) return;
+    switch (type) {
+      case CHUNK -> {
+        recoveryDraft.append(text);
+        long now = System.nanoTime();
+        if (now - lastRecoveryChunk < 500_000_000L && lastRecoveryChunk != 0) return;
+        lastRecoveryChunk = now;
+      }
+      case CLEAR_DRAFT -> recoveryDraft.setLength(0);
+      case PROGRESS_TEXT -> {
+        recoveryDraft.setLength(0);
+        if (!recoveryProgress.isEmpty()) recoveryProgress.append("\n\n");
+        recoveryProgress.append(text).append("\n\n");
+      }
+      default -> { return; }
+    }
+    checkpointRecovery();
+  }
+
   private volatile int contextMessageLimit = 20;
   private volatile boolean summarizeOnContextFull;
   private volatile boolean forceAnswerRecovery;
@@ -175,7 +228,7 @@ public final class GenerationPipeline implements ManagedService {
   private volatile String memoryAgentPrompt = DEFAULT_MEMORY_AGENT_PROMPT;
   private volatile boolean memoryAgentEnabled = true;
   private final FileToolService fileTool = new FileToolService();
-  private volatile FilePermissionHandler filePermissionHandler = request -> false;
+  private volatile FilePermissionHandler filePermissionHandler = request -> FilePermissionDecision.DENIED;
   private volatile Set<ModelRole> availableAgentRoles = Set.of();
   private final EnumMap<Profile, EnumMap<ModelRole, String>> agentCallTemplates = new EnumMap<>(Profile.class);
   private final EnumMap<Profile, LinkedHashMap<String, String>> generalAgentCallTemplates = new EnumMap<>(Profile.class);
@@ -313,24 +366,10 @@ public final class GenerationPipeline implements ManagedService {
   }
 
   public void setFilePermissionHandler(FilePermissionHandler handler) {
-    this.filePermissionHandler = handler == null ? request -> false : handler;
+    this.filePermissionHandler = handler == null ? request -> FilePermissionDecision.DENIED : handler;
   }
 
-  public static final String DEFAULT_MEMORY_AGENT_PROMPT = """
-
-
-MEMORY RECALL TOOL:
-У тебя есть Memory Agent — саб-агент глубокого поиска по долговременной памяти. Ты сама решаешь, когда использовать его.
-ОБЯЗАТЕЛЬНО вызови Memory Agent в любом из случаев:
-1) пользователь прямо просит поискать в памяти, вызвать Memory Agent, Memory Recall или саб-агента памяти;
-2) ты не знаешь ответа или не уверена в нём, и нужная информация могла быть в прошлых разговорах с пользователем;
-3) для глубокого анализа текущей темы полезно поднять прошлые разговоры, факты, решения, предпочтения или другой долговременный контекст пользователя.
-Не вызывай Memory Agent для простого уверенного ответа, если текущего контекста и автоматически найденной памяти достаточно.
-Обычная автоматически найденная память НЕ запрещает вызов Memory Agent: если выполняется хотя бы одно из трёх правил выше, используй глубокий поиск.
-Для вызова вставь команду [[MEMORY_RECALL:что именно нужно найти в прошлых разговорах]]. Команда может появиться после уже начатого обычного ответа: система перехватит её, скроет от пользователя, выполнит Memory Agent и даст тебе продолжить ответ. После начала команды не пиши текст первого прохода после неё.
-Внутри команды сформулируй короткий конкретный смысловой запрос своими словами. Не копируй текст шаблона и никогда не отправляй слова 'поисковый запрос', 'краткий поисковый запрос', '<запрос>' или 'query'.
-После вызова система пришлёт найденные записи Memory Agent. Проанализируй их вместе с текущим контекстом и затем продолжи/заверши обычный ответ пользователю. Не повторяй уже выведенную до команды часть ответа, не показывай пользователю MEMORY_RECALL и не вызывай его повторно для этого запроса.
-""".trim();
+  public static final String DEFAULT_MEMORY_AGENT_PROMPT = AgentPrompts.defaultMemoryRecallPrompt();
 
   public void setPrompts(String personality, String general) {
     setPromptSnapshot(personality, general, memoryAgentPrompt, memoryAgentEnabled);
@@ -607,6 +646,7 @@ MEMORY RECALL TOOL:
     String lastDuplicateFileCallKey = null;
     int duplicateFileCallStreak = 0;
     String finalPass = null;
+    List<String> acceptedMockupPasses = new ArrayList<>();
     StreamingSpeechQueue pendingSpeechQueue = null;
     AgentCall lastAgentCall = null;
     String lastAgentResult = null;
@@ -670,7 +710,7 @@ MEMORY RECALL TOOL:
           profile, ttsTraceId, chunk -> {
             if (previewAllowed) chatStream.accept(chunk);
             if (speechFilter != null) speechFilter.accept(chunk);
-          });
+          }, block -> { if (previewAllowed) chatStream.accept(block); });
 
       MemoryRecallCall memoryCall = null;
       FileToolCall fileToolCall = null;
@@ -807,7 +847,7 @@ MEMORY RECALL TOOL:
           finalPass = finalizeFromToolResult(id, text, model, profile, recovery, agentCall, previousResult);
           break;
         }
-        emitToolProgress(id, filter.agentTextForContinuation());
+        emitToolProgress(id, filter.agentTextForContinuation(), acceptedMockupPasses);
         String result = executeSubAgent(id, agentCall, model, profile);
         if(result.contains("\"type\":\"RETRY_BLOCKED\"") &&
             !executedCalls.add("BLOCKED:"+failureKey(agentCall))) {
@@ -834,7 +874,7 @@ MEMORY RECALL TOOL:
           working.add(new ConversationTurn("system","This exact MEMORY_RECALL already ran. Use its result, reformulate, or finish."));
           continue;
         }
-        emitToolProgress(id, filter.agentTextForContinuation());
+        emitToolProgress(id, filter.agentTextForContinuation(), acceptedMockupPasses);
         AgentIssue blockedMemory=failurePolicy(id).before(policyKey);
         if(blockedMemory!=null) {
           working.add(new ConversationTurn("system",blockedMemory.result()));
@@ -897,7 +937,7 @@ MEMORY RECALL TOOL:
         lastDuplicateFileCallKey = null;
         duplicateFileCallStreak = 0;
         System.out.println("[DeepAnalysis] FILE_TOOL " + fileToolCall.operation() + " args=" + fileToolCall.args().size());
-        emitToolProgress(id, filter.agentTextForContinuation());
+        emitToolProgress(id, filter.agentTextForContinuation(), acceptedMockupPasses);
         String toolResult = executeFileTool(id, profile, fileToolCall);
         fileToolResults.put(key, toolResult);
         boolean fileToolFailed = toolResult.startsWith("FILE_TOOL_ERROR");
@@ -946,7 +986,7 @@ MEMORY RECALL TOOL:
 
     }
 
-    boolean leakyMarkers = finalPass != null && TOOL_MARKER_PATTERN.matcher(finalPass).find();
+    boolean leakyMarkers = finalPass != null && TOOL_MARKER_PATTERN.matcher(MockupProtocol.prose(finalPass)).find();
     if (finalPass == null || finalPass.isBlank() || leakyMarkers) {
       // Budget exhausted or the model tried to sneak one more tool call in:
       // finalize gracefully from the collected research instead of failing the whole turn.
@@ -968,17 +1008,20 @@ MEMORY RECALL TOOL:
           ? "Main LLM завершила без финального ответа"
           : "Main LLM не сформировала финальный ответ за " + maxSteps + " шагов");
     }
-    if (TOOL_MARKER_PATTERN.matcher(finalPass).find()) {
+    if (TOOL_MARKER_PATTERN.matcher(MockupProtocol.prose(finalPass)).find()) {
       emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
       if (pendingSpeechQueue != null) pendingSpeechQueue.cancel();
       throw new IllegalStateException("Main LLM вернула служебный вызов вместо финального ответа");
     }
     java.util.List<com.neuralsoul.avatar.AvatarTags.Command> avatarCommands = new java.util.ArrayList<>();
-    String answer = com.neuralsoul.avatar.AvatarTags.clean(finalPass, avatarCommands::add).strip();
+    String answer = MockupProtocol.mapProse(finalPass, part -> com.neuralsoul.avatar.AvatarTags.clean(part, avatarCommands::add), true).strip();
     if (answer.isBlank()) throw new IllegalStateException("Main LLM не сформировала текст ответа");
     graphExecutions.remove(id);
     screenImages.remove(id);
-    commitExchange(id, text, answer, profile);
+    // The UI keeps accepted tool-pass prefixes; persist those containing widgets as well.
+    String savedAnswer = acceptedMockupPasses.isEmpty() ? answer
+        : String.join("\n\n", acceptedMockupPasses) + "\n\n" + answer;
+    commitExchange(id, text, savedAnswer, profile);
     if (suppressLongTermMemory) {
       System.out.println("[Memory] long-term save suppressed for generation=" + id + " reason=unverified_or_incomplete");
       emit(id, PipelineEvent.Type.MEMORY_SKIP, "unverified_or_incomplete");
@@ -991,7 +1034,7 @@ MEMORY RECALL TOOL:
     }
 
     String warning = "";
-    if (speak) {
+    if (speak && (pendingSpeechQueue != null || !MockupProtocol.prose(answer).isBlank())) {
       finalTtsActive = true;
       try {
         emit(id, PipelineEvent.Type.STATUS, "Синтез речи…");
@@ -1011,7 +1054,7 @@ MEMORY RECALL TOOL:
               services.tts(), services.player(), finalRoutingTts.streamingSettings(), "g" + id + "-final");
           activeTtsQueue = finalQueue;
           try {
-            finalQueue.acceptCompleteText(answer);
+            finalQueue.acceptCompleteText(MockupProtocol.prose(answer));
             finalQueue.finish();
             TtsTrace.log("g" + id, "TTS_FINAL_QUEUE_READY", "phrases=" + finalQueue.submitted());
             finalQueue.await();
@@ -1714,7 +1757,7 @@ Reply in the user's language.
     appendScreenImage(id, prompt);
     emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
     ChatStreamBatch stream = new ChatStreamBatch(chunk -> emitChatChunk(id, chunk));
-    StreamingMemoryToolFilter filter = new StreamingMemoryToolFilter(profile, null, stream);
+    StreamingMemoryToolFilter filter = new StreamingMemoryToolFilter(profile, null, stream, stream);
     try {
       boolean complete = recoverMainPass(id,model,prompt,recovery,filter::accept,
           filter::visibleText,filter::discardPending);
@@ -1725,8 +1768,8 @@ Reply in the user's language.
       filter.discardPending();
     }
     stream.flush();
-    String answer = filter.visibleText().replaceAll(
-        "(?is)\\[\\[?\\s*(?:AGENT|WEB_SEARCH|WEB_FETCH|WEB_TIME|FILE_TOOL|FILE_SEARCH|MEMORY_RECALL)\\b.*?\\]\\]?", "").trim();
+    String answer = MockupProtocol.mapProse(filter.visibleText(), part -> part.replaceAll(
+        "(?is)\\[\\[?\\s*(?:AGENT|WEB_SEARCH|WEB_FETCH|WEB_TIME|FILE_TOOL|FILE_SEARCH|MEMORY_RECALL)\\b.*?\\]\\]?", ""), true).trim();
     if (answer.isBlank())
       answer = "Не удалось получить данные от запрошенного инструмента. Попробуйте другой источник или повторите запрос позже.";
     System.out.println("[Main/Turn] forced finalization completed, chars=" + answer.length());
@@ -1765,12 +1808,17 @@ Reply in the user's language.
     check(id);
     activeRequestGeneration = id;
     activeRequestText = text == null ? "" : text.strip();
+    recoveryProfile = contextProfile;
+    clearRecoveryDraft();
+    checkpointRecovery();
   }
 
   private synchronized void clearActiveRequest(long id) {
     if (activeRequestGeneration != id) return;
     activeRequestGeneration = -1;
     activeRequestText = "";
+    clearRecoveryDraft();
+    checkpointRecovery();
   }
 
   private void trimHistoryPairs() {
@@ -1876,7 +1924,8 @@ Reply in the user's language.
           + "Если запрос неоднозначен для точного поиска (не указан город, часовой пояс, год, версия и т. п.) — задай пользователю один короткий уточняющий вопрос вместо безрезультатных попыток. "
           + "Когда данных достаточно — сразу дай пользователю финальный ответ, не показывая служебные команды.");
 
-    if (memoryAgentEnabled && hasActiveKind(profile, AgentGraph.Node.Kind.MEMORY) && !memoryAgentPrompt.isBlank()) {
+    if (memoryAgentEnabled && hasActiveKind(profile, AgentGraph.Node.Kind.MEMORY) && !memoryAgentPrompt.isBlank()
+        && !AgentPrompts.hasMemoryRecallSection(stableSystem)) {
       stableSystem.append("\n\n").append(memoryAgentPrompt);
     }
 
@@ -1889,9 +1938,11 @@ Reply in the user's language.
     List<MemoryRecord> recalledMemories = new ArrayList<>();
     MemoryService memoryService = memory;
     MemorySettings ms = memorySettings;
-    if (memoryService != null && ms != null && hasActiveKind(profile, AgentGraph.Node.Kind.MEMORY)) {
+    // FAST Qdrant lookup is independent of the Memory Search agent graph.
+    // Never use searchDeep() while building the ordinary Main LLM context.
+    if (memoryService != null && ms != null) {
       recalledMemories.addAll(memoryService.search(text, ms.maxResults.get(), ms.minScore.get()));
-      System.out.println("[Memory] Normal recall received " + recalledMemories.size() + " memories for prompt");
+      System.out.println("[Memory] Context FAST/Qdrant received " + recalledMemories.size() + " memories for prompt");
     }
 
     String recallIssues=memoryIssues(id,memoryService);
@@ -2039,10 +2090,13 @@ Reply in the user's language.
         updated = next.strip();
         offset = end;
       }
-      check(id);
-      conversationSummary = updated;
-      history.clear();
-      if (!snapshot.isEmpty()) summaryCount++;
+      synchronized (this) {
+        check(id);
+        conversationSummary = updated;
+        history.clear();
+        if (!snapshot.isEmpty()) summaryCount++;
+        checkpointRecovery();
+      }
       System.out.println("[Context/Summary] full compaction messages=" + snapshot.size()
           + " summaryChars=" + updated.length());
       return true;
@@ -2075,9 +2129,13 @@ Reply in the user's language.
         System.out.println("[Context/Summary] model returned blank summary; keeping raw history");
         return false;
       }
-      conversationSummary = updated.strip();
-      history.subList(0, take).clear();
-      summaryCount++;
+      synchronized (this) {
+        check(id);
+        conversationSummary = updated.strip();
+        history.subList(0, take).clear();
+        summaryCount++;
+        checkpointRecovery();
+      }
       System.out.println("[Context/Summary] updated summaryChars=" + conversationSummary.length()
           + " rawHistoryRemaining=" + history.size());
       return true;
@@ -2237,6 +2295,8 @@ Reply in the user's language.
 
   private final class StreamingMemoryToolFilter {
     private final com.neuralsoul.avatar.AvatarTags.Stream avatarFilter;
+    private final java.util.function.Consumer<String> mockupConsumer;
+    private boolean skippingOversizedMockup;
     private final Profile profile;
     private final String traceId;
     private int chunksSeen;
@@ -2246,7 +2306,8 @@ Reply in the user's language.
     private final StringBuilder pending = new StringBuilder();
 
     private StreamingMemoryToolFilter(Profile profile, String traceId,
-        java.util.function.Consumer<String> visibleConsumer) {
+        java.util.function.Consumer<String> visibleConsumer, java.util.function.Consumer<String> mockupConsumer) {
+      this.mockupConsumer = mockupConsumer;
       this.profile = profile == null ? Profile.NORMAL : profile;
       this.traceId = traceId;
       this.avatarFilter = new com.neuralsoul.avatar.AvatarTags.Stream(visibleConsumer, command -> {});
@@ -2267,6 +2328,17 @@ Reply in the user's language.
 
     private void process(boolean finishing) {
       while (pending.length() > 0) {
+        if (skippingOversizedMockup) {
+          int at = MockupProtocol.closingFenceEnd(pending.toString(),0,finishing);
+          if (at < 0) {
+            if (finishing) { pending.setLength(0); skippingOversizedMockup = false; }
+            else if (pending.length() > MockupProtocol.CLOSE.length()) pending.delete(0, pending.length() - MockupProtocol.CLOSE.length());
+            return;
+          }
+          pending.delete(0, at);
+          skippingOversizedMockup = false;
+          continue;
+        }
         Marker marker = earliestMarker(pending.toString(), profile);
         if (marker == null) {
           int keep = finishing ? 0 : possibleMarkerTail(pending.toString(), profile);
@@ -2281,6 +2353,29 @@ Reply in the user's language.
         if (marker.index() > 0) {
           publish(pending.substring(0, marker.index()));
           pending.delete(0, marker.index());
+          continue;
+        }
+
+        if (MockupProtocol.isBlock(marker.prefix())) {
+          // HTML/CSS/JS is opaque to tool/avatar parsing and is never sent to TTS.
+          int end = MockupProtocol.end(pending.toString(), 0, finishing);
+          if (end < 0) {
+            if (pending.length() > MockupProtocol.MAX_CHARS + 64) {
+              publishMockup(MockupProtocol.OPEN + "oversized" + MockupProtocol.CLOSE);
+              pending.delete(0, pending.length() - MockupProtocol.CLOSE.length());
+              skippingOversizedMockup = !finishing;
+              if (finishing) pending.setLength(0);
+            } else if (finishing) {
+              publishMockup(MockupProtocol.OPEN + "incomplete" + MockupProtocol.CLOSE);
+              pending.setLength(0);
+            }
+            return;
+          }
+          String block = end > MockupProtocol.MAX_CHARS + 64
+              ? MockupProtocol.OPEN + "oversized" + MockupProtocol.CLOSE
+              : pending.substring(0, end);
+          pending.delete(0, end);
+          publishMockup(block);
           continue;
         }
 
@@ -2345,7 +2440,12 @@ Reply in the user's language.
     }
 
     /** The next generation must never complete a stale partial tool marker. */
-    private void discardPending() { pending.setLength(0); }
+    private void discardPending() { pending.setLength(0); skippingOversizedMockup = false; }
+    private void publishMockup(String block) {
+      avatarFilter.finish();
+      visible.append(block);
+      mockupConsumer.accept(block);
+    }
     private String visibleText() { return visible.toString(); }
     private String agentTextForContinuation() { return visible.toString(); }
   }
@@ -2353,9 +2453,10 @@ Reply in the user's language.
   private record Marker(int index, String prefix, String suffix, boolean genericDoubleBracket) {}
 
   private Marker earliestMarker(String text, Profile profile) {
-    Marker best = null;
+    int mockup = MockupProtocol.start(text, 0);
+    Marker best = mockup < 0 ? null : new Marker(mockup, MockupProtocol.openerAt(text,mockup), MockupProtocol.CLOSE, false);
     int generic = text.indexOf("[[");
-    if (generic >= 0) best = new Marker(generic, "[[", "]]", true);
+    if (generic >= 0 && (best == null || generic < best.index())) best = new Marker(generic, "[[", "]]", true);
     for (ModelRole role : com.neuralsoul.model.ProfileState.callTemplateRoles()) {
       if (!availableAgentRoles.contains(role)) continue;
       String template = agentTemplate(profile, role);
@@ -2385,6 +2486,7 @@ Reply in the user's language.
   private int possibleMarkerTail(String text, Profile profile) {
     List<String> starts = new ArrayList<>();
     starts.add("[[");
+    starts.addAll(MockupProtocol.OPENERS);
     for (ModelRole role : com.neuralsoul.model.ProfileState.callTemplateRoles()) {
       if (!availableAgentRoles.contains(role)) continue;
       String template = agentTemplate(profile, role);
@@ -2585,7 +2687,7 @@ Reply in the user's language.
         invocation.task(), mainModel, profile, invocation.depth(), invocation);
     registry.register(AgentGraph.Node.Kind.MAIN, modelHandler)
         .register(AgentGraph.Node.Kind.MODEL_AGENT, modelHandler)
-        .register(AgentGraph.Node.Kind.MEMORY, invocation -> executeMemoryGraphNode(id, invocation.task()))
+        .register(AgentGraph.Node.Kind.MEMORY, invocation -> executeMemoryGraphNode(id, invocation.task(), invocation.hop().target().label()))
         .register(AgentGraph.Node.Kind.FILE_TOOLS, invocation -> executeFileGraphNode(id, profile, invocation.task()))
         .register(AgentGraph.Node.Kind.COMMAND_TOOLS, invocation -> executeCommandGraphNode(id, invocation.task()))
         .register(AgentGraph.Node.Kind.VISION, invocation -> executeVisionNode(id, invocation))
@@ -2636,7 +2738,8 @@ Reply in the user's language.
     AgentGraph.Node target = session.require(call.sourceId(), call.targetId(), type).target();
     System.out.println("[GraphRoute] resolved label=" + target.label() + " kind=" + target.kind()
         + " role=" + target.role() + " model=" + target.modelKey());
-    if (target.kind() != AgentGraph.Node.Kind.FILE_TOOLS && target.kind() != AgentGraph.Node.Kind.MAIN)
+    if (target.kind() != AgentGraph.Node.Kind.FILE_TOOLS && target.kind() != AgentGraph.Node.Kind.COMMAND_TOOLS && target.kind() != AgentGraph.Node.Kind.MAIN
+        && target.kind() != AgentGraph.Node.Kind.MEMORY)
       emit(id, PipelineEvent.Type.TOOL_CALL, target.label());
     emit(id, PipelineEvent.Type.THINK_START, target.label());
     try (AgentRouter.Session.ContextScope ignored = session.enterTask(call.task())) {
@@ -2764,23 +2867,35 @@ Reply in the user's language.
       System.out.println("[CommandTool] parsed shell=" + request.shell() + " cwd=" + request.directory()
           + " command=" + request.command());
       System.out.println("[CommandTool] requesting user approval");
-      boolean approved = filePermissionHandler.request(new FilePermissionRequest("command", request.directory().toString(),
+      FilePermissionDecision approved = filePermissionHandler.request(new FilePermissionRequest("command", request.directory().toString(),
           request.shell() + "\n\n" + request.command()));
       System.out.println("[CommandTool] approval=" + approved);
-      if (!approved) return "COMMAND_TOOL_ERROR: user denied execution";
+      if (!approved.allowed()) return "COMMAND_TOOL_ERROR: user denied execution";
       check(id);
-      return com.neuralsoul.files.CommandToolService.execute(request, () -> check(id));
+      ToolAction action = ToolAction.start("command", request.directory().toString(),
+          request.shell() + " · " + request.command(), approved);
+      return executeTrackedAction(id, action, "", () ->
+          com.neuralsoul.files.CommandToolService.execute(request, () -> check(id),
+              output -> emitAction(id, action.update(ToolAction.Status.RUNNING, "", actionPreview(output)))));
     } catch (IllegalArgumentException | java.io.IOException ex) {
       System.out.println("[CommandTool] failure=" + ex);
       return "COMMAND_TOOL_ERROR: " + ex.getMessage();
     }
   }
 
-  private String executeMemoryGraphNode(long id,String query) throws Exception {
+  private static String memoryToolLabel(String label, MemoryService service) {
+    if(!service.semanticSearchEnabled()) return label+" · FAST/Qdrant";
+    return label.toLowerCase(Locale.ROOT).contains("bge") ? label : label+" · BGE-M3";
+  }
+
+  private String executeMemoryGraphNode(long id,String query,String label) throws Exception {
     MemoryService service = memory;
     MemorySettings settings = memorySettings;
     if (service == null || settings == null) throw new IllegalStateException("Memory Search недоступен");
-    List<MemoryRecord> records = service.search(query, settings.maxResults.get(), settings.minScore.get());
+    int limit=settings.maxResults.get();
+    if(query==null || query.isBlank() || limit<=0) return "Memory Search: ничего не найдено.";
+    emit(id, PipelineEvent.Type.TOOL_CALL, memoryToolLabel(label,service));
+    List<MemoryRecord> records = service.searchDeep(query, limit, settings.minScore.get());
     List<AgentIssue> failures=service.drainOperationIssues();
     if(records.isEmpty() && !failures.isEmpty()) {
       AgentIssue issue=failures.get(0);
@@ -3125,7 +3240,6 @@ Reply in the user's language.
     if (!hasActiveKind(profile, AgentGraph.Node.Kind.FILE_TOOLS)) return "FILE_TOOL_ERROR: File Tools отключён в схематике";
     String op = call.operation();
     if (op.equals("invalid_json")) return "FILE_TOOL_ERROR: " + call.args().get(0);
-    emit(id, PipelineEvent.Type.TOOL_CALL, "File " + op);
     FileRouteSearchConfig routeConfig;
     synchronized (this) {
       routeConfig = fileRouteSearchConfigs.get(profile == null ? Profile.NORMAL : profile);
@@ -3160,16 +3274,19 @@ Reply in the user's language.
       try {
         EditEngine.Plan plan = fileTool.planMutation(op, resolvedArgs);
         String diff = plan.diff();
-        boolean accepted = filePermissionHandler.request(new FilePermissionRequest(op, plan.paths(), "--- DIFF ---\n" + preview(diff)));
+        FilePermissionDecision accepted = filePermissionHandler.request(new FilePermissionRequest(op, plan.paths(), "--- DIFF ---\n" + preview(diff)));
         check(id);
-        if (!accepted) throw new CancellationException("Пользователь отказал в доступе к файлу");
-        plan.commit();
-        emit(id, PipelineEvent.Type.FILE_DIFF, preview(diff));
-        return "FILE_TOOL_RESULT " + op + "\n" + plan.paths() + "\n" + preview(diff);
+        if (!accepted.allowed()) throw new CancellationException("Пользователь отказал в доступе к файлу");
+        ToolAction action = ToolAction.start(op, plan.paths(), "", accepted);
+        return executeTrackedAction(id, action, actionPreview(diff), () -> {
+          plan.commit();
+          return "FILE_TOOL_RESULT " + op + "\n" + plan.paths() + "\n" + preview(diff);
+        });
       } catch (java.io.IOException | IllegalArgumentException failure) {
         return "FILE_TOOL_ERROR: " + failure.getMessage();
       }
     }
+    FilePermissionDecision approval = FilePermissionDecision.NOT_REQUIRED;
     if (needsPermission) {
       String path = resolvedArgs.isEmpty() ? "" : resolvedArgs.get(0).trim();
       String details = switch (op) {
@@ -3193,9 +3310,9 @@ Reply in the user's language.
         default -> "";
       };
       System.out.println("[FileTool] waiting for permission: " + op + " " + path);
-      boolean accepted = filePermissionHandler.request(new FilePermissionRequest(op, path, details));
+      approval = filePermissionHandler.request(new FilePermissionRequest(op, path, details));
       check(id);
-      if (!accepted) {
+      if (!approval.allowed()) {
         System.out.println("[FileTool] permission denied; cancelling generation");
         throw new CancellationException("Пользователь отказал в доступе к файлу");
       }
@@ -3203,12 +3320,56 @@ Reply in the user's language.
     }
     emit(id, PipelineEvent.Type.THINK_START, "File " + Character.toUpperCase(op.charAt(0)) + op.substring(1));
     try {
-      String result = fileTool.execute(op, resolvedArgs);
-      System.out.println("[FileTool] " + op + " completed");
-      return result;
+      String target = resolvedArgs.isEmpty() ? "Локальные диски" : resolvedArgs.get(0);
+      if (Set.of("grep", "glob", "search").contains(op) && resolvedArgs.size() > 1)
+        target += "\n" + resolvedArgs.get(1);
+      ToolAction action = ToolAction.start(op, target, "", approval);
+      List<String> executionArgs = resolvedArgs;
+      return executeTrackedAction(id, action, "", () -> fileTool.execute(op, executionArgs));
     } finally {
       emit(id, PipelineEvent.Type.THINK_END, "File tool finished");
     }
+  }
+
+  @FunctionalInterface
+  private interface ActionWork {
+    String run() throws java.io.IOException, InterruptedException;
+  }
+
+  /** Emit only after authorization; final status is based on the actual tool result. */
+  private String executeTrackedAction(long id, ToolAction action, String diff, ActionWork work)
+      throws java.io.IOException, InterruptedException {
+    emitAction(id, action);
+    try {
+      String result = work.run();
+      boolean failed = result.startsWith("FILE_TOOL_ERROR") || result.startsWith("COMMAND_TOOL_ERROR")
+          || ("command".equals(action.operation()) && result.startsWith("COMMAND_TOOL_RESULT\n")
+              && !result.startsWith("COMMAND_TOOL_RESULT\nexitCode=0\n"));
+      emitAction(id, action.update(failed ? ToolAction.Status.FAILED : ToolAction.Status.SUCCESS,
+          failed ? "" : diff, actionPreview(diff.isEmpty() || failed ? result : "Изменения применены")));
+      return result;
+    } catch (InterruptedException | CancellationException cancelled) {
+      // UI closes running cards when the generation stops, even if its ID has already changed.
+      throw cancelled;
+    } catch (java.io.IOException | RuntimeException failure) {
+      emitAction(id, action.update(ToolAction.Status.FAILED, "", actionPreview(message(failure))));
+      throw failure;
+    }
+  }
+
+  private void emitAction(long id, ToolAction action) throws InterruptedException {
+    check(id);
+    PipelineEvent event = new PipelineEvent(id, PipelineEvent.Type.TOOL_ACTION, action.title(),
+        List.of(), null, action);
+    for (Consumer<PipelineEvent> listener : listeners) {
+      try { listener.accept(event); } catch (RuntimeException ignored) {}
+    }
+  }
+
+  private static String actionPreview(String text) {
+    if (text == null) return "";
+    int max = 120_000;
+    return text.length() <= max ? text : text.substring(0, max) + "\n[PREVIEW TRUNCATED]";
   }
 
   private static String writePreview(String path, String proposed) {
@@ -3245,6 +3406,9 @@ Reply in the user's language.
       String userText, List<ConversationTurn> initialMessages) {
     String current = userText == null ? "" : userText;
     if (!FILE_MUTATION_INTENT.matcher(current).find()) return false;
+    // An explicitly in-chat visual preview is not an on-disk project mutation.
+    // Do not override a request that also mentions file/project work or saving.
+    if (MockupProtocol.explicitPreviewRequest(current)) return false;
     if (FILE_CONTEXT_CUE.matcher(current).find()) return true;
     if (initialMessages == null || initialMessages.isEmpty()) return false;
     int from = Math.max(0, initialMessages.size() - 6);
@@ -3301,10 +3465,10 @@ Reply in the user's language.
   public List<MemoryRecord> recallMemorySubAgent(long requestId, String query) {
     MemoryService memoryService = this.memory;
     MemorySettings ms = this.memorySettings;
-    if (memoryService == null || ms == null || query == null || query.isBlank()) return List.of();
+    if (memoryService == null || ms == null || query == null || query.isBlank() || ms.maxResults.get()<=0) return List.of();
 
     try {
-      emit(requestId, PipelineEvent.Type.TOOL_CALL, "Memory Search");
+      emit(requestId, PipelineEvent.Type.TOOL_CALL, memoryToolLabel("Memory Search",memoryService));
       emit(requestId, PipelineEvent.Type.THINK_START, "Ищу в долговременной памяти…");
       List<MemoryRecord> found =
           memoryService.searchDeep(query, ms.maxResults.get(), ms.minScore.get());
@@ -3440,14 +3604,16 @@ Reply in the user's language.
    *  Rejected drafts, tool arguments, reasoning-agent internals and avatar commands stay out of the UI.
    *  The final response still goes through the existing validation, memory and speech paths.
    */
-  private void emitToolProgress(long id, String prefix) throws InterruptedException {
+  private void emitToolProgress(long id, String prefix, List<String> acceptedMockupPasses) throws InterruptedException {
     if (prefix == null || prefix.isBlank()) {
       emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
       return;
     }
-    String visible = com.neuralsoul.avatar.AvatarTags.clean(prefix, command -> {}).strip();
-    if (!visible.isBlank() && !TOOL_MARKER_PATTERN.matcher(visible).find())
+    String visible = MockupProtocol.mapProse(prefix, part -> com.neuralsoul.avatar.AvatarTags.clean(part, command -> {}), true).strip();
+    if (!visible.isBlank() && !TOOL_MARKER_PATTERN.matcher(MockupProtocol.prose(visible)).find()) {
       emit(id, PipelineEvent.Type.PROGRESS_TEXT, visible);
+      if (MockupProtocol.start(visible,0)>=0) acceptedMockupPasses.add(visible);
+    }
     else emit(id, PipelineEvent.Type.CLEAR_DRAFT, "");
   }
 
@@ -3466,6 +3632,7 @@ Reply in the user's language.
   private void emit(long id, PipelineEvent.Type type, String text,
       java.util.List<com.neuralsoul.avatar.AvatarTags.Command> avatarCommands) throws InterruptedException {
     check(id);
+    recordRecoveryEvent(id, type, text);
     for (Consumer<PipelineEvent> listener : listeners)
       try {
         listener.accept(new PipelineEvent(id, type, text, avatarCommands));
@@ -3567,6 +3734,8 @@ Reply in the user's language.
     }
     activeRequestGeneration = -1;
     activeRequestText = "";
+    clearRecoveryDraft();
+    checkpointRecovery();
     publishIdleContext();
     return !interruptedUser.isBlank();
   }
@@ -3592,6 +3761,8 @@ Reply in the user's language.
     }
     activeRequestGeneration = -1;
     activeRequestText = "";
+    clearRecoveryDraft();
+    checkpointRecovery();
     publishIdleContext();
   }
 
@@ -3617,6 +3788,7 @@ Reply in the user's language.
 
     // Persist first. If persistence fails, history remains intact so no context is lost.
     memory.flushConversation(snapshot);
+    if (recovery != null) recovery.forget();
     int count = history.size() + (conversationSummary.isBlank() ? 0 : 1);
     history.clear();
     conversationSummary = "";
@@ -3630,6 +3802,7 @@ Reply in the user's language.
 
   public synchronized void resetConversation() {
     cancel();
+    if (recovery != null) recovery.forget();
     System.out.println("[Memory/Context] reset reason=newChat pipeline="
         + System.identityHashCode(this) + " removed=" + history.size()
         + " summaryChars=" + conversationSummary.length());
